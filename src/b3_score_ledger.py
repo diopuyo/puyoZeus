@@ -502,7 +502,7 @@ class ScoreLedgerV2:
 
     # ---------- 公開 API ----------
 
-    def update(self, obs: FrameObs) -> LedgerSnapshot:
+    def update(self, obs: FrameObs, confirmed_opening_zero: bool = False) -> LedgerSnapshot:
         """1 フレームを取り込み、その時点の台帳を返す (t 以前の観測のみ使用)。"""
         self._events = []
         reason = self._detect_reset(obs)
@@ -511,6 +511,8 @@ class ScoreLedgerV2:
             self._reset_state()
             self._events.append(self._event("match_reset", -1, obs.t_sec, obs.t_sec, (("reason", reason),)))
         self._game_idx = obs.game_idx
+        if confirmed_opening_zero:
+            self._confirm_opening_zero(obs.t_sec)
         if obs.match_active:
             if not self._over:
                 self._step_frame(obs)
@@ -665,6 +667,12 @@ class ScoreLedgerV2:
         self.origin_sec = None
         st.flags.add(FLAG_ORIGIN_UNKNOWN)
         return []
+
+    def _confirm_opening_zero(self, t: float) -> None:
+        '''入口で確認済みの両者0点を、評価開始前のこの試合の初期得点にする。'''
+        for i, state in enumerate(self.st):
+            if state.adopted is None:
+                self._adopt_first(i, 0, t)
 
     def _track_regress(self, i: int, raw: int, t: float) -> None:
         """試合内で下がる読みは継続しても採用せず、増分の基準を維持する。"""
@@ -1394,7 +1402,8 @@ class ScoreLedger:
     def update(self, frame: dict, placed_sides: Sequence[str] = ()) -> Optional[Dict[str, object]]:
         """1 フレームを台帳へ流す。"""
         obs = frame_obs_from_record(frame, placed_sides)
-        snap = self.core.update(obs)
+        snap = (self.core.update(obs, confirmed_opening_zero=True)
+                if frame.get('live_opening_zero') else self.core.update(obs))
         if not obs.match_active or all(s.score is None for s in obs.sides):
             return None
         out = snapshot_to_dict(snap, self.core.partial_sync, self.core.pending_synchronized)

@@ -9,6 +9,9 @@
 #page-stream{display:grid;grid-template-columns:1fr 352px;gap:0 18px}
 #page-stream>div:first-of-type,#page-stream>#app-notice,#page-stream>#location-notice,#page-stream>#port-conflict{grid-column:1/-1}
 #port-conflict{border:1px solid #d8a65d;border-radius:8px;padding:12px;margin-bottom:12px}
+#page-stream>#input-assist{grid-column:1/-1;border:1px solid #43566d;border-left:4px solid #68d4ef;border-radius:8px;padding:12px 16px;margin:4px 0 12px}
+#page-stream>#input-assist[data-fault=true]{border-left-color:#ffcd68}
+#input-assist p{margin:5px 0}#input-assist button{margin:6px 8px 2px 0}#input-assist small{display:block}
 #port-conflict[hidden]{display:none}#placement-hint{padding:8px 12px;border-left:3px solid #68d4ef}
 #page-stream>#app-notice,#page-stream>#location-notice{margin:0 0 6px}#page-stream>details{grid-column:1/-1}
 .ux-obs label{display:inline-block;margin:4px 8px 4px 0}.ux-obs input{max-width:180px}

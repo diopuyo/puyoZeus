@@ -53,9 +53,12 @@ get('confirm-logs').onclick=async()=>{
 };
 get('dismiss-intro').onclick=()=>{get('getting-started').hidden=true;};
 const APP_CHECKBOXES={autostart:'autostart','check-updates':'check_updates'};
+let idleDisplaySpecified=Object.hasOwn(window.overlayDefaults,'idle_display');
+form.elements.idle_display.addEventListener('change',()=>{idleDisplaySpecified=true;});
 /** @returns {object} */
 function applicationSettings() {
   const values={completed:true,overlay:readControls(),port:Number(get('app-port').value)};
+  if(!idleDisplaySpecified && values.overlay.idle_display===window.overlayDefaults.distribution_idle_default) delete values.overlay.idle_display;
   for(const [id,key] of Object.entries(APP_CHECKBOXES)) values[key]=get(id).checked;
   return values;
 }

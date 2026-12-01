@@ -43,6 +43,9 @@ def retr_details(engine: ExEngine, value: dict, result: dict) -> None:
         reconciliation_is_none=value['reconciliation'][1-s] is None) for s in (0, 1)]
     ama = getattr(engine, 'retr_ama', None)
     result['retr_ama'] = dict(calls=getattr(ama, 'calls', 0), hits=getattr(ama, 'hits', 0))
+    from .live_retr_use_cols import RESULT_KEY, enabled as use_cols_enabled, records
+    if use_cols_enabled():
+        result[RESULT_KEY] = records(engine)
 
 
 def compute(engine: ExEngine) -> dict:

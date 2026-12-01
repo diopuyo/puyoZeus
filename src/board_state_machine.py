@@ -22,6 +22,8 @@ from enum import Enum
 from typing import Protocol
 
 from src.board import BOARD_COLS, BOARD_ROWS, COLOR_EMPTY, Board
+from src import recovery_placed_budget as _placed_budget
+from src import spawn_slide_clear as _spawn_clear
 from src.media_tick import (
     TickShadow, TickStamp, append_weighted, audit_note, tick_reached, votes_reached,
 )
@@ -252,6 +254,9 @@ class StateContext:
     pending_board: Board | None = None
     pending_count: int = 0
     next_queue: list[tuple[int, int]] = field(default_factory=list)
+    # 置き終わったツモの色の勘定 (left: [色, 失効時刻]・recent: [色, 入った時刻])。旗 PUYO_RECOVERY_PLACED_BUDGET
+    # (既定 OFF) の時だけ使う (src/recovery_placed_budget.py、W70)。旗 OFF では空のまま。
+    placed_budget: dict = field(default_factory=dict)
     chain_count: int = 0
     ojama_pending: int = 0
     # F (cycle 56): NON-STABLE 中の cnn_board 履歴。 STABLE 復帰時に多数決を取り、
@@ -1292,7 +1297,12 @@ class BoardStateMachine:
         # 試合外なら全部 MENU に倒す (= 認識結果を保持しない)
         if not signals.is_match_active:
             self.force_match_boundary_reset()
+            if _placed_budget.enabled():
+                _placed_budget.clear(self._ctx)
             return self._ctx
+        budget_on = _placed_budget.enabled()
+        budget_before = (self._ctx.confirmed_board.copy()
+                         if budget_on and self._ctx.confirmed_board is not None else None)
 
         # 検出器を順に適用、最初に発火したものを採用
         new_state: BoardState | None = None
@@ -1317,7 +1327,19 @@ class BoardStateMachine:
                 # 履歴は最新 8 件まで保持 (ダブルネクスト + α 余裕)
                 if len(self._ctx.next_queue) > 8:
                     self._ctx.next_queue.pop(0)
+                if budget_on:   # 旗 PUYO_RECOVERY_PLACED_BUDGET: 置き終わった組の色を積む
+                    _placed_budget.on_next(self._ctx, signals.time_sec)
 
+        # 旗 PUYO_SPAWN_SLIDE_CLEAR (既定 OFF): NEXT が動いた = 組が出た瞬間の窒息の升は空のはず
+        if signals.slide_motion and _spawn_clear.enabled():
+            _spawn_clear.apply(self._ctx)
+
+        if budget_on:
+            if self._ctx.state == BoardState.CHAIN:
+                _placed_budget.clear(self._ctx)
+            else:
+                _placed_budget.consume_added(self._ctx, budget_before, self._ctx.confirmed_board,
+                                             signals.time_sec)
         return self._ctx
 
     # ------------------------------------------------------------------
@@ -2221,11 +2243,15 @@ def _apply_stable_recovery_gate(
 
     if falling_puyo_integrity and not (signals.slide_motion and signals.placement_validated):
         # 色一致の継続だけでは操作ぷよと区別できない。新規占有は置き完了に限定する。
+        # 旗 PUYO_RECOVERY_PLACED_BUDGET (既定 OFF、W70): 置き終わった組の色の勘定で説明できる分は通す。
+        placed_ok = (_placed_budget.allowed(ctx, add_candidates, signals.time_sec)
+                     if _placed_budget.enabled() else set())
         for r, c, target in add_candidates:
-            if target in FALLING_PUYO_COLORS:
+            if target in FALLING_PUYO_COLORS and (r, c) not in placed_ok:
                 ctx.stable_recovery_counters.pop((r, c), None)
                 ctx.effect_gate_hold.pop((r, c), None)
-        add_candidates = [v for v in add_candidates if v[2] not in FALLING_PUYO_COLORS]
+        add_candidates = [v for v in add_candidates
+                          if v[2] not in FALLING_PUYO_COLORS or (v[0], v[1]) in placed_ok]
     if not add_candidates and not fix_candidates:
         return
 

@@ -85,32 +85,64 @@ def prefetch_warning(pipe: Any, frame: Any) -> bool:
     return observation.prefetch_warning(frame.image)
 
 
+def _restore_game_boundary(pipe: Any, owner: Any, previous: Any) -> None:
+    source = getattr(getattr(pipe, 'source', None), 'active_source', None)
+    from .live_hold_continuity import enabled
+    if source is None or not enabled():
+        return
+    current = owner._b3_capture
+    current.live_boundary = True
+    current.live_entry_offsets = getattr(getattr(source, 'entry_score_alignment', None), 'offsets', {})
+    key = getattr(getattr(source, 'screen_verifier', None), 'source_key', None)
+    if (previous is not None and getattr(owner, '_b3_game_source', None) is source
+            and getattr(owner, '_b3_source_key', None) == key):
+        current.game = previous.game
+        current.seen_positive = previous.seen_positive
+        current.zero_latched = previous.zero_latched
+        current.end_pending = previous.end_pending
+        current.end_was_locked = previous.end_was_locked
+    owner._b3_game_source = source
+    owner._b3_source_key = key
+
+
+def _ensure_observation(pipe: Any, owner: Any, epoch: tuple) -> None:
+    source = getattr(getattr(pipe, 'source', None), 'active_source', None)
+    key = getattr(getattr(source, 'screen_verifier', None), 'source_key', None)
+    if (hasattr(owner, '_b3_capture') and owner._b3_epoch == epoch
+            and getattr(owner, '_b3_source_key', None) == key):
+        return
+    from src.b3_observation import ObservationCapture
+    from src.b3_live_queues import LiveQueues
+    prepared = getattr(owner, '_b3_prepared_capture', None)
+    owner._b3_prepared_capture = None
+    previous = getattr(owner, '_b3_capture', None)
+    close_capture(owner)
+    from .live_speed import observation_options
+    owner._b3_capture = prepared if prepared is not None else ObservationCapture(**observation_options())
+    _restore_game_boundary(pipe, owner, previous)
+    owner._b3_queues = LiveQueues()
+    owner._b3_epoch = epoch
+
+
 def capture(pipe: Any, result: Any, frame: Any, counts: tuple[int, int]) -> tuple | None:
     """認識processで画像の生存中に取得する。OFFなら追加読取・import無し。"""
     if os.environ.get(ENV_ENABLED) != '1':
         return None
     from src.row1_publication import evaluation_result
     result = evaluation_result(result)
-    from src.b3_observation import ObservationCapture
-    from src.b3_live_queues import LiveQueues
     owner = getattr(pipe, 'pipe', pipe)
     epoch = (getattr(pipe, 'epoch', None), getattr(pipe, 'publishing_ready', True))
-    if not hasattr(owner, '_b3_capture') or owner._b3_epoch != epoch:
-        prepared = getattr(owner, '_b3_prepared_capture', None)
-        owner._b3_prepared_capture = None
-        close_capture(owner)
-        from .live_speed import observation_options
-        owner._b3_capture = prepared if prepared is not None else ObservationCapture(**observation_options())
-        owner._b3_queues = LiveQueues()
-        owner._b3_epoch = epoch
-    from .live_score_share import shared_scores
-    # 入力較正の確定枠だけを共有する。B3の評価・重み・採用条件は変えない。
-    alignment = getattr(owner, '_score_roi_alignment', None)
-    if alignment is not None:
+    _ensure_observation(pipe, owner, epoch)
+    from .live_score_share import shared_scores, share_aligned_ocr
+    share_aligned_ocr(owner, owner._b3_capture)
+    if getattr(owner, '_score_roi_alignment', None) is not None:  # 入力較正の確定枠を共有する。
         owner._b3_capture.ocr._region_offsets = dict(owner._score_ocr._region_offsets)
     scores = shared_scores(owner, owner._b3_capture.ocr, frame)
     options = {} if scores is None else dict(scores=scores)
     row, events = owner._b3_capture.update(result, frame.image, frame.index, frame.media_sec, counts, **options)
+    if getattr(owner._b3_capture, 'live_boundary', False):
+        verifier = getattr(owner._b3_game_source, 'screen_verifier', None)
+        row['continuity_source'] = getattr(verifier, 'source_key', None)
     from .live_stage_timing import measure
     queues = measure('b3_queues', owner._b3_queues.update,
                      owner, result, frame.image, frame.index, frame.media_sec, counts)
@@ -319,8 +351,16 @@ class LiveB3:
 
     def _prepare_frame(self, frame: dict, epoch: Any) -> None:
         """従来と同じ順に世代・表示の境界を進める。"""
-        if epoch != self.epoch:
+        source = frame.get('continuity_source')
+        previous_source = getattr(self, '_continuity_source', None)
+        if epoch != self.epoch or source != previous_source:
+            previous = self.rows.state if source and source == previous_source else None
             self.rows, self.display = RealtimeRows(self.table), self._new_display()
+            if source:
+                self.rows.state.continuous_ledger = True
+                if previous is not None and previous.game_idx == frame['game_idx']:
+                    self.rows.state.inherit_ledger(previous)
+            self._continuity_source = source
             self.epoch = epoch
             self.generation += 1
             self.physical.clear()
@@ -350,7 +390,7 @@ class LiveB3:
         if getattr(self, '_early_ex_notice', None) is not None:
             raise RuntimeError('EX先行要求の通知が未処理です')
         frame, _, _, epoch = notice.b3
-        changed = epoch != self.epoch
+        changed = epoch != self.epoch or frame.get('continuity_source') != getattr(self, '_continuity_source', None)
         adopted = None if changed else self.adopted_game
         generation = self.generation + int(changed)
         generation += int(frame.get('adopted_game') is not None and frame['adopted_game'] != adopted)
@@ -358,6 +398,18 @@ class LiveB3:
         measure('ex_early_submit', unified.update, frame, generation, notice.captured_at)
         self._early_ex_notice = notice
         self._early_ex_generation = generation
+
+    def abandon_early_ex(self) -> bool:
+        """評価の例外で update まで届かなかった通知の、先行要求の印を外す (11/21)。
+
+        要求そのものは作業側へ送信済みで、取り消さない (次の通知の要求が新しい行になる)。
+        印を残すと次の通知の先行要求が「未処理」で止まり、HOLD で済む一時の失敗が配信の停止になる。
+        """
+        if getattr(self, '_early_ex_notice', None) is None:
+            return False
+        self._early_ex_notice = None
+        self.early_ex_abandoned = getattr(self, 'early_ex_abandoned', 0) + 1
+        return True
 
     def _update_ex(self, notice: Any, frame: dict) -> None:
         """先行要求済みなら二重送信せず、世代の一致を確かめる。"""

@@ -174,6 +174,9 @@ class UserConfig:
     live_frame_drop_rules_off: tuple[str, ...] = ()   # コマ落ちに強い状態判定で外す箇所 (既定は空 = 全部 ON)
     live_match_end_feed_on_hold: bool = SPEED_DEFAULTS['live_match_end_feed_on_hold']
     match_end_yatta_text_template: bool = SPEED_DEFAULTS['match_end_yatta_text_template']
+    live_frozen_display: bool = SPEED_DEFAULTS['live_frozen_display']
+    live_frozen_reconnect: bool = SPEED_DEFAULTS['live_frozen_reconnect']
+    live_input_state_log: bool = SPEED_DEFAULTS['live_input_state_log']
     live_capture_reconnect: bool = SPEED_DEFAULTS['live_capture_reconnect']
     b3_worker_graceful_stop: bool = SPEED_DEFAULTS['b3_worker_graceful_stop']
     allow_second_instance: bool = ALLOW_SECOND_INSTANCE_DEFAULT   # 二重起動の検出で止めない (既定 False = 止める)

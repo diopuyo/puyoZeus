@@ -260,10 +260,11 @@ def parse_formula_cells(
             right = d5 * 100 + right
     if right < 1:
         return _formula_invalid("right_zero", mult_ncc)
-    return FormulaReadResult(
+    from src.formula_plausibility import guard
+    return guard(FormulaReadResult(
         valid=True, left=left, right=right, product=left * right,
         mult_ncc=mult_ncc, reject_reason=None,
-    )
+    ))
 
 
 # ============================
@@ -523,6 +524,14 @@ class ScoreOcr:
             empty_c: tuple[float, ...] = (0.0,) * DIGIT_COUNT
             return None, 0.0, empty_l, empty_c
         return self._read_one_side_detail(f, side)
+
+    def digit_alignment_scores(
+        self, frame: np.ndarray, side: Side, offsets: list[tuple[int, int]],
+    ) -> np.ndarray:
+        """8桁全部が読めた候補の平均確信度。欠測候補の支持は0。"""
+        reads = (self.read_side_detail_at_offset(frame, side, x, y) for x, y in offsets)
+        return np.array([np.mean(confs) if score is not None else 0.0
+                         for score, _, _, confs in reads])
 
     def read_side_detail_at_offset(
         self,
@@ -1150,6 +1159,10 @@ class FormulaStepAccumulator:
         """試合切替等での完全リセット。"""
         self._reset_session()
         self._last_valid_t = None
+
+    def restore_prior_steps(self, steps: "tuple[FormulaStep, ...]") -> None:
+        """閉じた記録の段を今のセッションの前に戻す (連鎖をつなぐ旗の時の、おじゃまで閉じた記録の戻し、2026-11-23)。"""
+        self._steps = list(steps) + self._steps
 
     def _reset_session(self) -> None:
         self._steps = []

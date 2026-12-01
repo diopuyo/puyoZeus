@@ -165,8 +165,15 @@ class _StateLoop:
             self.counts['discarded'] += len(self.pending)
             self.pending.clear()
         if epoch != self.epoch:
+            source = frame.get('continuity_source')
+            previous = self.rows.state
             self.rows = RealtimeRows(self.rows.table, self.rows.video_id,
                                      measure_timing=self.measure)
+            if source:
+                self.rows.state.continuous_ledger = True
+                if source == getattr(self, '_source', None) and previous.game_idx == frame['game_idx']:
+                    self.rows.state.inherit_ledger(previous)
+            self._source = source
             self.epoch = epoch
         wait = (perf_counter()-metadata['submitted_at'])*MS
         with profile(self.measure) as costs:

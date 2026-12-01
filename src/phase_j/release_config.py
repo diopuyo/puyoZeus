@@ -1,6 +1,7 @@
 """配布入口の既定を補い、利用者・開発試験の明示値を保つ。"""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,11 @@ def release_user_config(data: dict[str, Any], app_root: Path) -> dict[str, Any]:
     color = ({'dshow_color_correction': RELEASE_OBS_COLOR_CORRECTION}
              if data.get('device_name', RELEASE_OBS_DEVICE_NAME) == RELEASE_OBS_DEVICE_NAME
              else {})
-    return {**RELEASE_LIVE_DEFAULTS, **models, **color, **data}
+    # 認識プロセスはこの3項目を起動設定から環境へ書き戻す。配布の明示値も起動設定へ渡す。
+    env = release_environment(dict(os.environ))
+    guard = {key: env['PUYO_' + key.upper()] == '1'
+             for key in ('live_frozen_display', 'live_frozen_reconnect', 'live_input_state_log')}
+    return {**RELEASE_LIVE_DEFAULTS, **guard, **models, **color, **data}
 
 
 def distribution_user_config(settings: dict[str, Any], root: Path,

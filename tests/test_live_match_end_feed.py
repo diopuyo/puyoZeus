@@ -219,3 +219,45 @@ def test_rejected_hold_keeps_legacy_reset(phase: str) -> None:
     session.switch, session.emit = Mock(), Mock()
     session.hold(phase)
     session.switch.assert_called_once_with(session.warmup.device, advance_epoch=True)
+
+
+@pytest.mark.parametrize('hits', [0, 1, 2])
+def test_result_animation_initial_hold(hits: int) -> None:
+    state = feed.ResultAnimationHold()
+    detector = Mock(lock_started_t=None)
+    detector.detect.return_value.ncc = {i: float(i < hits) for i in range(4)}
+    source = SimpleNamespace(result_animation_sample=(FRAME, 12.0))
+    session = SimpleNamespace(source=SimpleNamespace(active_source=source),
+        _input_diagnostics={'failure': {'stage': 'border'}}, _calibration_invalid=False,
+        pipe=SimpleNamespace(_match_end_detector=detector), _in_match=True, _held=False,
+        warmup=SimpleNamespace(ready=True), _match_end_hold_eligible=False)
+    assert state.keep(session, 'no_puyo_screen') is (hits == 1)
+    if hits == 1:
+        source.result_animation_sample = (FRAME, 14.0)
+        assert not state.keep(session, 'no_puyo_screen')
+
+
+@pytest.mark.parametrize('phase,ready', [('no_puyo_screen', True), ('overlay_feedback', True),
+                                         ('verifying', False)])
+def test_result_animation_confirmed_hold(phase: str, ready: bool) -> None:
+    state = feed.ResultAnimationHold()
+    state.started = 12.0
+    source = SimpleNamespace(result_animation_sample=(FRAME, 14.0) if ready else None)
+    session = SimpleNamespace(source=SimpleNamespace(active_source=source),
+        _input_diagnostics={'failure': {'stage': 'border'}}, _calibration_invalid=False,
+        pipe=SimpleNamespace(_match_end_detector=SimpleNamespace(lock_started_t=13.0)))
+    assert state.keep(session, phase) is (phase == 'no_puyo_screen' and ready)
+    if phase == 'no_puyo_screen':
+        source.result_animation_sample = (FRAME, 18.0)
+        assert not state.keep(session, phase)
+
+
+@pytest.mark.parametrize('age,edges,pair,expected', [(0.1, 2, True, True), (1.0, 2, True, False),
+                                                    (0.1, 1, True, False), (0.1, 2, False, False)])
+def test_result_animation_fresh_pair(age: float, edges: int, pair: bool, expected: bool) -> None:
+    state = feed.ResultAnimationHold()
+    detector = Mock(lock_started_t=23.0)
+    detector.detect.return_value.detected = pair
+    session = SimpleNamespace(pipe=SimpleNamespace(_match_end_detector=detector), _result_animation=state)
+    feed.feed(session, None, 23.0 + age, 1000.0 + age)
+    assert state._starts(session, FRAME, edges) is expected

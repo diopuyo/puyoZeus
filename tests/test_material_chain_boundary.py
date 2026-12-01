@@ -44,6 +44,7 @@ def test_false_ojama_has_no_incoming_shape(index: int) -> None:
 
 def test_real_ojama_and_static_top_are_distinct() -> None:
     assert incoming_ojama(frame(6292), frame(6294), '1P')
+    assert incoming_ojama(frame(6292), frame(6294), '1P', reject_static=True)
     assert not incoming_ojama(frame(6294), frame(6294), '1P')
     assert not incoming_ojama(frame(6292), frame(6294), '2P')
 

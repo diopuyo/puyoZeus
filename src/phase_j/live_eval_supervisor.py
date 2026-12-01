@@ -304,6 +304,10 @@ def guard_loop(loop: Any) -> None:
 
 
 def evaluation_failure(bridge: Any, notice: Any, local: dict, error: Exception) -> None:
+    # 隔離した通知の B3 update は走らないので、先行要求の印を外して次の通知へ進めるようにする。
+    abandon = getattr(getattr(bridge, 'b3', None), 'abandon_early_ex', None)
+    if abandon is not None:
+        abandon()
     evaluator = getattr(bridge, 'event_evaluator', None)
     if not isinstance(error, EvaluationError):
         row = dict(exception_type=type(error).__name__, message=str(error),

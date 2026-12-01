@@ -12,6 +12,7 @@ from ._live_ex_frozen.src.dl1k_columns import COLUMNS, LEARNING_COLUMNS, blank
 
 from ._live_ex_frozen.src.dl1k_retr import COLUMNS as RETR_COLUMNS, SECOND_COLUMNS, VISIBLE_COLUMNS
 from ._live_ex_frozen.src.dl1k_xc import COLUMNS as XC_COLUMNS
+from .live_retr_use_cols import USE_COLUMNS, attach as attach_use, enabled as use_cols_enabled, remember as remember_use
 
 HOLD_SEC = .5
 FRESH_SEC = EX_FRESH_SEC_DEFAULT
@@ -54,7 +55,11 @@ class LiveExHold:
             extra_columns = tuple(c for c in (*RETR_COLUMNS, *SECOND_COLUMNS, *XC_COLUMNS, *VISIBLE_COLUMNS)
                                   if c in source['extra'] or c in self.policy.extra_columns)
             self.policy.extra_columns = extra_columns
-            self.columns, self.learning = COLUMNS + extra_columns, LEARNING_COLUMNS + extra_columns
+            # 使う時点の列は保持の値を写さず、側ごとの元の要求と行の時刻から作る (policy.extra_columns に入れない)
+            use = USE_COLUMNS if use_cols_enabled() else ()
+            self.columns, self.learning = COLUMNS + extra_columns + use, LEARNING_COLUMNS + extra_columns + use
+            if use:
+                remember_use(self, source)
         extra = dict(source['extra']) if source is not None else blank(3)
         row = dict(group=event['group'], t=event['t'], row_key=event['row_key'],
                    fight=event['fight'], reset=event['reset'], status=status,
@@ -65,7 +70,10 @@ class LiveExHold:
             except ValueError as error:
                 record_rejection(str(error))
                 row = dict(row, status='not_yet', input_t=None)
-        return self.policy.apply(row)
+        values = self.policy.apply(row)
+        if use_cols_enabled():
+            attach_use(self, values, event['t'])
+        return values
 
     def available(self, now: float, input_t: float, cutoff: float, key: dict,
                   source: dict | None, reason: str, epoch: Any) -> tuple[dict | None, str]:

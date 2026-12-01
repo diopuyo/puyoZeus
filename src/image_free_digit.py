@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 import threading
 from pathlib import Path
@@ -38,6 +39,8 @@ RECOVERY_PAIRS = ((0, 1, RECOVERY_MIN_CONFIDENCE), (2, 3, NCC_MIN_CONFIDENCE),
 FORMULA_FOREGROUND_GAMMA = 4
 FORMULA_MIN_SUPPORT = 2
 MULTIPLY_RECHECK_MIN = 0.60
+FORMULA_RETRY_SHIFTS = ((-1, -1), (0, -1), (1, -1), (-1, 0),
+                        (1, 0), (-1, 1), (0, 1), (1, 1))
 
 
 def _normalize_dark_digit(cell: np.ndarray) -> np.ndarray:
@@ -174,6 +177,10 @@ class ImageFreeScoreOcr(ScoreOcr):
         self._avg_min_confidence = avg_min_confidence
         self._region_offsets = {'1P': (0, 0), '2P': (0, 0)}
         self._region_offsets.update(region_offsets or {})
+        self._auto_align = None
+        if os.environ.get('PUYO_OCR_AUTO_ALIGN') == '1':
+            from src.ocr_realtime_align import RealtimeAutoAlign
+            self._auto_align = RealtimeAutoAlign()
 
     def _labels_and_confidences(self, features: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """桁の種類と確信度 (同じ特徴を受ける 2 つの森を 1 回のたどりで評価する。答えは別々と同じ)。"""
@@ -213,30 +220,42 @@ class ImageFreeScoreOcr(ScoreOcr):
         """暗転を補正し、欠測だけは異なる二つの補正の一致で回復する。"""
         features = np.stack([digit_features(c) for c in cells])
         labels, confidences = (array.copy() for array in self._labels_and_confidences(features))
-        self._refine_dark_cells(cells, labels, confidences)
+        raw = dict(zip((_cell_key(cell) for cell in cells), zip(labels, confidences)))
+        self._refine_dark_cells(cells, labels, confidences, raw)
         unknown = np.flatnonzero(labels == UNKNOWN_LABEL)
         if not len(unknown):
             return labels, confidences
         views = [(*_occlusion_views(cells[i]), *_foreground_views(cells[i]),
                   *_alignment_views(cells[i])) for i in unknown]
-        recovery = np.stack([digit_features(view) for group in views for view in group])
         recovered, certainty = (array.reshape(len(unknown), -1)
-                                for array in self._labels_and_confidences(recovery))
+                                for array in self._predict_digit_views(
+                                    [view for group in views for view in group], raw))
         for i, values, scores in zip(unknown, recovered, certainty):
             restored = self._agree_recovery(values, scores)
             if restored is not None:
                 labels[i], confidences[i] = restored
         return labels, confidences
 
+    def _predict_digit_views(self, cells: list[np.ndarray], memo: dict) -> tuple[np.ndarray, np.ndarray]:
+        """補正画像の生の分類を走査内で共有する。回復済みセルのメモとは混ぜない。"""
+        keys = [_cell_key(cell) for cell in cells]
+        missing = {key: cell for key, cell in zip(keys, cells) if key not in memo}
+        if missing:
+            data = np.stack([digit_features(cell) for cell in missing.values()])
+            labels, confidences = self._labels_and_confidences(data)
+            memo.update(zip(missing, zip(labels, confidences)))
+        found = [memo[key] for key in keys]
+        return np.array([v for v, _ in found]), np.array([c for _, c in found])
+
     def _refine_dark_cells(self, cells: list[np.ndarray], labels: np.ndarray,
-                           confidences: np.ndarray) -> None:
+                           confidences: np.ndarray, raw: dict | None = None) -> None:
         """補正で既知の桁を欠測にせず、確信度が上がる読替えだけを使う。"""
         dark = [(i, _normalize_dark_digit(cell)) for i, cell in enumerate(cells)]
         dark = [(i, cell) for i, cell in dark if cell is not cells[i]]
         if not dark:
             return
-        data = np.stack([digit_features(cell) for _, cell in dark])
-        proposed, scores = self._labels_and_confidences(data)
+        proposed, scores = self._predict_digit_views(
+            [cell for _, cell in dark], {} if raw is None else raw)
         for (i, _), value, score in zip(dark, proposed, scores):
             if (value != UNKNOWN_LABEL and value != labels[i] and score >= NCC_MIN_CONFIDENCE
                     and (labels[i] == UNKNOWN_LABEL or score > confidences[i])):
@@ -292,18 +311,87 @@ class ImageFreeScoreOcr(ScoreOcr):
         confidences = self._formula_confidences(cells, detail[2], detail[3])
         return parse_formula_cells(detail[2], confidences, score)
 
+    def digit_alignment_scores(
+        self, frame: np.ndarray, side: str, offsets: list[tuple[int, int]],
+    ) -> np.ndarray:
+        """位置探索では補間・欠測救済前の8桁を一括分類する。通常の読取メモを汚さない。"""
+        features = []
+        valid = []
+        for index, offset in enumerate(offsets):
+            roi = _crop_score_roi(frame, side, offset)
+            if roi is not None:
+                valid.append(index)
+                features.extend(digit_features(_crop_digit_cell(roi, digit, side))
+                                for digit in range(DIGIT_COUNT))
+        scores = np.zeros(len(offsets))
+        if valid:
+            labels, confs = self._labels_and_confidences(np.stack(features))
+            known = (labels.reshape(-1, DIGIT_COUNT) != UNKNOWN_LABEL).all(axis=1)
+            scores[valid] = np.where(known, confs.reshape(-1, DIGIT_COUNT).mean(axis=1), 0.0)
+        return scores
+
+    def read_side_details_at_offsets(
+        self, frame: np.ndarray, side: str, offsets: Sequence[tuple[int, int]],
+    ) -> list[DigitDetail]:
+        """一時座標の全セルをまとめ、同じ画素は既存のメモで一度だけ分類する。"""
+        empty: DigitDetail = (None, 0.0, (None,) * DIGIT_COUNT, (0.0,) * DIGIT_COUNT)
+        f = _ensure_1080p(frame)
+        if f is None:
+            return [empty for _ in offsets]
+        cells: list[np.ndarray] = []
+        starts: list[int | None] = []
+        for dx, dy in offsets:
+            roi = _crop_score_roi(f, side, (int(dx), int(dy)))
+            valid = roi is not None and roi.size != 0
+            starts.append(len(cells) if valid else None)
+            if valid:
+                cells.extend(_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT))
+        if not cells:
+            return [empty for _ in offsets]
+        labels, confidences = self._predict_digit_cells(cells)
+        return [empty if start is None else self._assemble_digits(
+            labels[start:start + DIGIT_COUNT], confidences[start:start + DIGIT_COUNT])
+                for start in starts]
+
     def _read_one_side_detail(
         self, frame: np.ndarray, side: str,
         offset: tuple[int, int] | None = None,
     ) -> tuple[int | None, float, tuple[int | None, ...], tuple[float, ...]]:
         """8桁を一括推論する。旧方式の欠測・平均信頼度の判定順序を保つ。"""
         effective_offset = self._region_offsets[side] if offset is None else offset
-        roi = _crop_score_roi(frame, side, effective_offset)
+        align = getattr(self, '_auto_align', None) if offset is None else None
+        if align is not None and getattr(align, 'detail_frames', {}).get(side) is frame:
+            return align.details[side]
+        roi = (align.roi(self, frame, side) if align is not None
+               else _crop_score_roi(frame, side, effective_offset))
         if roi is None or roi.size == 0:
             return None, 0.0, (None,) * DIGIT_COUNT, (0.0,) * DIGIT_COUNT
         cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
         labels, confidences = self._predict_digit_cells(cells)
-        return self._assemble_digits(labels, confidences)
+        detail = self._assemble_digits(labels, confidences)
+        if align is not None:
+            detail = align.pending_detail(side, detail)
+        if align is not None and align.sides[side].transform != (0, 0, 1.0):
+            previous = align.sides[side].previous_score
+            risky = detail[0] == 0 or (detail[0] is not None and previous is not None
+                                       and len(str(detail[0])) > len(str(previous)))
+            baseline = self._read_one_side_detail(frame, side, effective_offset) if risky else detail
+            if hasattr(align, 'synchronize_zero'):
+                align.synchronize_zero(self, frame, side, detail, baseline)
+            detail = align.guard(side, detail, baseline, frame)
+        if align is not None and hasattr(align, 'detail_frames'):
+            align.detail_frames[side], align.details[side] = frame, detail
+        return detail
+
+    def _aligned_detail_without_guard(self, frame: np.ndarray, side: str) -> DigitDetail:
+        """両者0の確認に使う生の読み。時系列状態と通常キャッシュを更新しない。"""
+        from src.ocr_auto_align import crop_aligned
+        align = self._auto_align
+        roi = crop_aligned(frame, side, align.sides[side].transform, self._region_offsets[side])
+        cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
+        labels, confidences = self._predict_digit_cells(cells)
+        detail = self._assemble_digits(labels, confidences)
+        return align.pending_detail(side, detail)
 
     def _assemble_digits(self, labels: np.ndarray, confidences: np.ndarray) -> DigitDetail:
         """単フレーム・連続比較の双方で同じ欠測判定を利用する。"""
@@ -325,6 +413,8 @@ class ImageFreeScoreOcr(ScoreOcr):
         """全フレームを保持したまま木の推論をまとめる。時系列状態は持たない。"""
         if not frames:
             return []
+        if getattr(self, '_auto_align', None) is not None:
+            return [self._read_aligned_frame(frame) for frame in frames]
         cells = []
         for frame in frames:
             image = _ensure_1080p(frame)
@@ -349,6 +439,15 @@ class ImageFreeScoreOcr(ScoreOcr):
                 sides.append((detail, formula))
             results.append(sides)
         return results
+
+    def _read_aligned_frame(self, frame: np.ndarray) -> list[tuple[DigitDetail, FormulaReadResult]]:
+        """位置合わせが有効な場合だけ時系列順に処理する。"""
+        result = []
+        for side in SIDES:
+            detail = self.read_side_detail(frame, side)
+            formula = self.read_formula_side(frame, side, detail[2], detail[3])
+            result.append((detail, formula))
+        return result
 
     @property
     def _mult_template_gray(self) -> None:
@@ -394,11 +493,45 @@ class ImageFreeScoreOcr(ScoreOcr):
         image = _ensure_1080p(frame)
         if image is None:
             return _formula_invalid('bad_frame')
-        roi = _crop_score_roi(image, side, self._region_offsets[side])
+        align = getattr(self, '_auto_align', None)
+        roi = (align.roi(self, image, side) if align is not None
+               else _crop_score_roi(image, side, self._region_offsets[side]))
         if roi is None or roi.size == 0:
             return _formula_invalid('bad_roi')
         if digit_labels is None or digit_confs is None:
             _, _, digit_labels, digit_confs = self._read_one_side_detail(image, side)
+        key = (tuple(digit_labels), tuple(digit_confs))
+        cache = align is not None and hasattr(align, 'formula_frames')
+        if cache and align.formula_frames.get(side) is image and align.formula_keys[side] == key:
+            return align.formulas[side]
         cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
         detail = (None, 0.0, digit_labels, digit_confs)
-        return self._parse_formula(cells, detail, self._match_mult_cell(roi, side))
+        result = self._parse_formula(cells, detail, self._match_mult_cell(roi, side))
+        if result.reject_reason == 'formula_combination_implausible':
+            result = self._retry_guarded_formula(image, side, result)
+        if os.environ.get('PUYO_FORMULA_MISSING_RETRY', '0') == '1':
+            from src.formula_missing_retry import retry
+            result = retry(self, image, side, result, digit_labels, digit_confs)
+        if cache:
+            align.formula_frames[side], align.formula_keys[side] = image, key
+            align.formulas[side] = result
+        return result
+
+    def _retry_guarded_formula(self, frame: np.ndarray, side: str,
+                               rejected: FormulaReadResult) -> FormulaReadResult:
+        """数学的に不成立の時だけ近傍を読み、異なる式が一つなら採る。"""
+        from src.ocr_auto_align import crop_aligned
+        align = getattr(self, '_auto_align', None)
+        transform = align.sides[side].transform if align is not None else (0, 0, 1.0)
+        dx, dy, scale = transform
+        candidates = {}
+        for sx, sy in FORMULA_RETRY_SHIFTS:
+            roi = crop_aligned(frame, side, (dx + sx, dy + sy, scale),
+                               self._region_offsets[side])
+            cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
+            labels, confidences = self._predict_digit_cells(cells)
+            detail = self._assemble_digits(labels, confidences)
+            result = self._parse_formula(cells, detail, self._match_mult_cell(roi, side))
+            if result.valid:
+                candidates[(result.left, result.right)] = result
+        return next(iter(candidates.values())) if len(candidates) == 1 else rejected

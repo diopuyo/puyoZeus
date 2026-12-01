@@ -25,6 +25,7 @@ from src.production_config import (B3_SCORE_MATMUL_DEFAULT, B3_WARNING_PARALLEL_
     LIVE_NATIVE_HSV_MAIN_DEFAULT,
     LIVE_VERIFY_ASYNC_DEFAULT, LIVE_MATCH_END_FEED_ON_HOLD_DEFAULT,
     MATCH_END_YATTA_TEXT_TEMPLATE_DEFAULT, LIVE_CAPTURE_RECONNECT_DEFAULT,
+    LIVE_FROZEN_DISPLAY_DEFAULT, LIVE_FROZEN_RECONNECT_DEFAULT, LIVE_INPUT_STATE_LOG_DEFAULT,
     B3_WORKER_GRACEFUL_STOP_DEFAULT, LIVE_BOARD_VECTORIZED_DEFAULT, LIVE_VERIFY_SOFT_HOLD_DEFAULT,
     LIVE_RECOG_SPEED_PY_DEFAULT, LIVE_RECOG_SPEED_PY_PAIR_LAZY_DEFAULT,
     LIVE_NATIVE_READ_BOARD_DEFAULT, LIVE_VERIFY_ENTRY_FAST_RETRY_DEFAULT,
@@ -77,6 +78,9 @@ SPEED_DEFAULTS = dict(live_verify_read_fast=False,
                      # 起動と停止のガード (試作、既定OFF)。spawn 子へ PUYO_LIVE_CAPTURE_RECONNECT /
                      # PUYO_B3_WORKER_GRACEFUL_STOP で届く (live_capture_reconnect.py / b3_async.py)。
                      live_capture_reconnect=LIVE_CAPTURE_RECONNECT_DEFAULT,
+                     live_frozen_display=LIVE_FROZEN_DISPLAY_DEFAULT,
+                     live_frozen_reconnect=LIVE_FROZEN_RECONNECT_DEFAULT,
+                     live_input_state_log=LIVE_INPUT_STATE_LOG_DEFAULT,
                      b3_worker_graceful_stop=B3_WORKER_GRACEFUL_STOP_DEFAULT,
                      live_board_vectorized=LIVE_BOARD_VECTORIZED_DEFAULT,
                      live_verify_soft_hold=LIVE_VERIFY_SOFT_HOLD_DEFAULT,
@@ -190,7 +194,8 @@ def configure(options: argparse.Namespace, parser: argparse.ArgumentParser) -> N
     from .live_screen_errors import configure_output as configure_screen_output
     configure_screen_output(getattr(options, 'output', None))
     from .live_capture_reconnect import configure_output as configure_reconnect_output
-    configure_reconnect_output(values['live_capture_reconnect'], getattr(options, 'output', None))
+    configure_reconnect_output(values['live_capture_reconnect'] or values['live_frozen_reconnect']
+                               or values['live_input_state_log'], getattr(options, 'output', None))
     from .live_verify_reasons import OUTPUT_ENV
     os.environ.pop(OUTPUT_ENV, None)
     if values['live_verify_reason_log'] and getattr(options, 'output', None) is not None:
@@ -317,6 +322,10 @@ def trial_flags_record(options: argparse.Namespace) -> dict[str, Any]:
     if getattr(options, 'live_verify_entry_fast_retry', False):
         from .live_verify_entry import ENTRY_VERIFY_PERIOD_SEC
         record['entry_verification'] = dict(fast_retry=True, period_sec=ENTRY_VERIFY_PERIOD_SEC)
+    input_keys = ('live_frozen_display', 'live_frozen_reconnect', 'live_input_state_log')
+    if any(getattr(options, key, False) for key in input_keys):
+        record['input_guard'] = {key: dict(enabled=getattr(options, key, False),
+            env=os.environ.get('PUYO_' + key.upper())) for key in input_keys}
     chain_keys = ('live_chain_forecast_recheck', 'live_chain_end_formula')
     if any(getattr(options, key, False) for key in chain_keys):
         record['chain_continuity'] = {key: dict(enabled=bool(getattr(options, key, False)),

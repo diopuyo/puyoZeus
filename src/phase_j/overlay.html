@@ -15,6 +15,16 @@
   <div class="meta"><span class="brand" id="heading">勝率</span>
     <span class="state" role="status"><i class="dot" aria-hidden="true"></i><span id="state">入力確認中</span></span></div>
   <div id="score-roi-status" hidden style="font-size:16px" role="status"></div>
+  <div id="idle-card" hidden role="status">
+    <span class="idle-message"><i aria-hidden="true"></i><span id="idle-message"></span></span>
+    <strong id="idle-result" hidden></strong>
+    <span id="idle-graph-label" hidden>1P勝率 · 試合全体</span>
+    <svg id="idle-graph" aria-labelledby="idle-graph-label" hidden viewBox="0 0 1000 74" preserveAspectRatio="none" role="img" aria-label="試合全体の1P勝率">
+      <defs><linearGradient id="idle-colors" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="74"><stop offset="50%" stop-color="var(--p1)"/><stop offset="50%" stop-color="var(--p2)"/></linearGradient></defs>
+      <path d="M0 37H1000" class="idle-guide"/><path id="idle-trace" fill="none"/>
+    </svg>
+    <small id="idle-wins" hidden></small>
+  </div>
   <div class="scores">
     <div class="player plate one"><span class="name p1">1P</span><span class="number num"><span id="p1">—</span><small class="unit">%</small></span></div>
     <div class="player plate two right"><span class="name p2">2P</span><span class="number num"><span id="p2">—</span><small class="unit">%</small></span></div>
@@ -72,6 +82,7 @@ function clearHistory(resetFull=true) {
 }
 /** @param {string} message @param {string} mode */
 function unavailable(message,mode='waiting') {
+  if(overlayOptions.idle_display && !['試合待ち','判定中'].includes(message)) showIdleCard(message,false);
   resetThemeMotion();
   cancelAnimationFrame(animation);shown=null;lastKind='waiting';clearHistory(false);
   el('panel').dataset.mode=mode;el('panel').dataset.empty='true';el('state').textContent=message;
@@ -157,15 +168,87 @@ function renderScoreRoiStatus(display) {
       side+' '+(roi[side]?.ready?roi[side].offset.join(',')+'px':'合わせ中')).join(' / '):'';
   }
 }
+let previousResult=null, latestSnapshot=null;
+/** @param {string|null} winner */
+function saveResult(winner) {
+  if(matchKey!==null && (winner||fullHistory.length) &&
+     (previousResult?.key!==matchKey||(winner&&!previousResult.winner))) {
+    // 決着または待機に入った時点の勝率を、次の試合まで保持する。
+    const duration=Math.max(SECOND_MS,(fullHistory.at(-1)?.time??0)-fullStart);
+    const path=fullHistory.map(({p,time},i)=>{
+      const x=FULL_GRAPH_PAD+(time-fullStart)/duration*(FULL_GRAPH_WIDTH-2*FULL_GRAPH_PAD);
+      const y=FULL_GRAPH_PAD+(1-p)*(FULL_GRAPH_HEIGHT-2*FULL_GRAPH_PAD);
+      return `${i?'L':'M'}${x.toFixed(1)} ${y.toFixed(1)}`;
+    }).join(' ');
+    previousResult={winner,path,key:matchKey};
+  }
+}
+
+/** @param {string} message @param {boolean} idle */
+function showIdleCard(message,idle) {
+  const result=idle&&previousResult, wins=latestSnapshot?.session_wins;
+  el('idle-card').hidden=false;
+  el('idle-card').dataset.waiting=String(idle);
+  el('idle-message').textContent=message;
+  el('idle-result').hidden=!result;
+  el('idle-graph-label').hidden=!result?.path;
+  el('idle-graph').toggleAttribute('hidden',!result?.path);
+  el('idle-wins').hidden=!(result&&wins);
+  if(result) {
+    el('idle-result').textContent=result.winner?`前の試合 · ${result.winner} 勝利`:'前の試合 · 勝敗未確定';
+    el('idle-trace').setAttribute('d',result.path);
+    if(wins) el('idle-wins').textContent=`この配信の勝ち数 · 1P ${wins['1P']} − 2P ${wins['2P']}`;
+  }
+}
+/** @param {object} data @returns {boolean} */
+function idleSnapshot(data) {
+  const d=data.display||{};
+  if(d.input_status && !['no_puyo_screen','ready'].includes(d.input_status)) return false;
+  return d.input_status==='no_puyo_screen'||d.match_phase==='between_matches'||
+    (!d.match_phase&&d.status==='waiting'&&data.evaluations?.practical?.availability!=='available');
+}
+/* アイドルの分岐はここにまとめ、入力の案内は既存の unavailable に渡す。 */
+/** @param {object} data @returns {boolean} */
+function renderIdleSnapshot(data) {
+  latestSnapshot=data;
+  el('idle-card').hidden=true;
+  const display=data.display||{};
+  if(!overlayOptions.idle_display||!idleSnapshot(data)) {
+    if(previousResult && display.match_phase==='playing' && (!display.input_status||display.input_status==='ready')) {
+      const key=JSON.stringify([data.identity?.session_id,data.identity?.match_id]);
+      const time=data.timing?.source_available_ms;
+      if(key!==previousResult.key||!previousResult.winner||
+         (Number.isFinite(time)&&lastSourceMs!==null&&time<lastSourceMs)) previousResult=null;
+    }
+    return false;
+  }
+  const fault=display.status==='integrity_fault'||data.integrity?.status==='fault';
+  const notice=fault||display.message==='入力確認中'?'入力確認中':display.message==='評価エラー'?'判定エラー':'';
+  if(!notice) saveResult(null);
+  unavailable(notice||'試合待ち');
+  // 一時的な試合外判定の後にも、同じ試合番号の遅れて届く決着がある。
+  if(!notice) showIdleCard('次の試合を待っています',true);
+  return true;
+}
+/** 表示設定が切り替わった時だけ、現在の待機状態を反映する。 */
+function refreshIdleDisplay() {
+  el('idle-card').hidden=true;
+  if(el('panel').dataset.mode==='offline') unavailable('接続待ち','offline');
+  else if(latestSnapshot && (idleSnapshot(latestSnapshot)||el('panel').dataset.empty==='true'))
+    renderSnapshot(latestSnapshot);
+  else if(overlayOptions.idle_display&&!latestSnapshot) showIdleCard('次の試合を待っています',true);
+}
 /** @param {object} data */
 function renderSnapshot(data) {
   const display=data.display||{}, practical=data.evaluations?.practical||{};
+  if(renderIdleSnapshot(data)) return;
   syncMatch(data);
   renderScoreRoiStatus(display);
   const phase=display.input_status;
   if(phase&&phase!=='ready') {
-    clearFullHistory();
+    if(!overlayOptions.idle_display) clearFullHistory();
     const progress=Number.isFinite(display.calibration_progress)?Math.max(0,Math.min(99,display.calibration_progress)):0;
+    if(phase==='frozen') return unavailable('映像が止まっています（ゲーム機・キャプチャの画面を確認してください）','frozen');
     return unavailable(phase==='calibrating'?`画面調整中 ${Math.round(progress)}%`:
       phase==='obs_stopped'?'OBS の仮想カメラを開始してください':phase==='overlay_feedback'?'表示の映り込み':phase==='no_puyo_screen'?'試合待ち':'入力確認中');
   }
@@ -185,6 +268,7 @@ function renderSnapshot(data) {
   el('prediction').hidden=Boolean(winner)||!data.evaluations.display_layers?.includes_prediction;
   updateThemeMotion(p,winner,pending);
   animateProbability(p,Boolean(winner));updateHistory(p,data.timing?.source_available_ms);
+  if(winner) saveResult(winner);
   renderContents(winner?null:data.evaluations.b3_contents);
   renderDetails(data,Boolean(winner));lastKind=winner?'terminal':'live';
   el('bar').setAttribute('aria-label',`1P ${Math.round(p*100)}%、2P ${100-Math.round(p*100)}%`);
@@ -244,7 +328,7 @@ for(const color of [0,1,2,3,3,2,1,0,3,0,1,2]) {
 el('panel').append(feedbackMarker);
 </script>
 <script>PuyoExpressions.update();</script>
-<script>renderContents(null);el('stage').style.visibility='visible';</script>
+<script>if(overlayOptions.idle_display) showIdleCard('次の試合を待っています',true);renderContents(null);el('stage').style.visibility='visible';</script>
 <script>if(new URLSearchParams(location.search).get('preview')!=='sample') connect();</script>
 <script>
 if(window.overlayDefaults.distribution_mode&&!new URLSearchParams(location.search).has('preview')) {
@@ -256,9 +340,11 @@ if(window.overlayDefaults.distribution_mode&&!new URLSearchParams(location.searc
     }
     const state=el('stage').dataset.state;
     const options=OverlayOptions.resolve(incoming);
+    const idleChanged=options.idle_display!==overlayOptions.idle_display;
     for(const key of Object.keys(overlayOptions)) delete overlayOptions[key];
     Object.assign(overlayOptions,options);
     applyOverlayOptions(overlayOptions);el('stage').dataset.state=state;
+    if(idleChanged) refreshIdleDisplay();
     PuyoEvaluation.refresh();
     PuyoI18n.setLanguage(options.language);PuyoMascot.update({});
   });

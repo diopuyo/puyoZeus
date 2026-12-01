@@ -52,6 +52,7 @@ src/image_free_ui_ensemble.py
 src/roi_auto_calibrator.py
 src/roi_calibration.py
 src/phase_j/distribution_ux.js
+src/phase_j/distribution_assist.js
 src/phase_j/distribution_ux.css
 src/phase_j/distribution_remove.py
 src/counter_fire_shift_1b.json

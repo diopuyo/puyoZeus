@@ -1,6 +1,8 @@
 """spawnした認識プロセスと評価worker間の、欠落しない差分通知FIFO。"""
 from __future__ import annotations
 
+from .live_assist_signal import with_recognition_heartbeat
+
 from dataclasses import fields, replace
 from contextlib import ExitStack
 import multiprocessing as mp
@@ -147,6 +149,8 @@ def run_recognition_input(queue: Any, cancel: Any, pipe: Any, video: str, bounds
     capture, fault = None, None
     try:
         fps, start, end, stride = bounds
+        from src.continuity_idle_close import configure_chain_input_stride
+        configure_chain_input_stride(pipe, 1 if device else stride)
         # コマ落ちに強い数え方 (既定OFF): 動画は stride、OBS 実機は 1 (index = round(秒×30))。
         configure_media_tick(pipe, 1 if device else stride)
         if device:
@@ -216,6 +220,7 @@ def send_notices(queue: Any, cancel: Any, pipe: Any, source: Any, latest_frame: 
     from .live_memory import MemoryProbe
     from .live_b3 import prepare_capture
     prepare_capture(pipe)
+    recognize_frame = with_recognition_heartbeat(recognize)
     probe = MemoryProbe('recognition')
     codec = NoticeDeltaCodec()
     count, wire_bytes, gated = 0, 0, 0
@@ -226,7 +231,7 @@ def send_notices(queue: Any, cancel: Any, pipe: Any, source: Any, latest_frame: 
         started, cpu = time.perf_counter(), time.process_time()
         from .live_row1_audit import action_scope
         with action_scope(audit, frame):
-            notice = recognize(pipe, frame)
+            notice = recognize_frame(pipe, frame)
         from .live_degrade import feedback_event
         feedback_event(source, notice)
         ready = getattr(pipe, 'publishing_ready', True)

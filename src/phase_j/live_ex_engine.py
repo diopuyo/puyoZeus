@@ -36,6 +36,18 @@ class LiveExEngine:
         self.monitor = EventMonitor()
         self.xc_track = xc_same_time and not stable_key
         self.observations = 0
+        from .live_retr_use_cols import enabled as use_cols_enabled
+        if use_cols_enabled():   # 返しの使う時点の列の材料を記録する (値は変えない)。OFF では差し込まない
+            from .live_retr_use_hook import install
+            install()
+        from .live_retr_second_lastmove import enabled as last_move_enabled
+        if last_move_enabled():   # セカンドの手数に最後の 1 手を足す (列の値が変わる)。OFF では差し込まない
+            from .live_retr_second_lastmove import install as install_last_move
+            install_last_move()
+        from .live_retr_second_own_after import enabled as own_after_enabled
+        if own_after_enabled():   # 受け側が連鎖中の時、セカンドの時間を連鎖の後の返しの終わりまで測る。OFF では差し込まない
+            from .live_retr_second_own_after import install as install_own_after
+            install_own_after()
 
     def observe(self, packet: dict) -> Any:
         from src.light_consumption import LightConsumptionTracker, enabled

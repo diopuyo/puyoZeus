@@ -9,6 +9,7 @@ import numpy as np
 
 from src.board import BOARD_ROWS, BOARD_COLS, HIDDEN_ROWS, COLOR_UNKNOWN
 from src.board_state_machine import BoardState
+from src.dead_side_chain_stop import DeadSideChainStop, SIDES as DEAD_STOP_SIDES, enabled as dead_stop_enabled
 from src.exchange_event_terminal import ObservedDeathDetector
 from src.prefire_snapshot_reader import WINDOW_SEC, vote_window
 from .live_source import RECOGNITION_HZ
@@ -43,6 +44,8 @@ class LiveSnapshotInputs:
         self.filters = (SnapshotQuality(), SnapshotQuality())
         self.latest: list[tuple | None] = [None, None]
         self.terminal = ObservedDeathDetector()
+        # W72 の残り (11/23): 負けた側の新しい連鎖の記録を止める。旗 OFF の時は None で、順番も今のまま。
+        self.dead_stop = DeadSideChainStop() if dead_stop_enabled() else None
         self.previous_scores: tuple = (None, None)
         self.latched, self.boundary_sec = False, float('-inf')
         self.game, self.start = 0, None
@@ -123,7 +126,10 @@ class LiveSnapshotInputs:
         self.cost = dict(hsv_sec=0.)
         self.boundary(result, stamp)
         sides = []
+        early_dead = self._observe_dead_early(frame, stamp)
         for idx, side in enumerate((result.p1, result.p2)):
+            if early_dead is not None:
+                side = self.dead_stop.apply(DEAD_STOP_SIDES[idx], side)
             event = side.chain_event
             snapshot = self.snapshot(idx, event.trigger_sec) if event is not None else None
             board = self.observed_board(side, idx)
@@ -133,10 +139,18 @@ class LiveSnapshotInputs:
             sides.append(replace(side, prefire_snapshot=snapshot, midchain_board=midchain))
             self.retain(frame, side, idx, stamp)
         self.cost['snapshot_sec'] = perf_counter()-started+copied
-        dead = self.terminal.update(frame)
+        dead = early_dead if early_dead is not None else self.terminal.update(frame, stamp)
         self.cost['total_sec'] = perf_counter()-started+copied
         return replace(result, p1=sides[0], p2=sides[1], confirmed_dead_sides=dead,
                        terminal_evidence_available=True)
+
+    def _observe_dead_early(self, frame: np.ndarray, stamp: float) -> tuple[str, ...] | None:
+        """旗 ON の時だけ、連鎖の記録を見る前に負けの確定を読む (旗 OFF は None で今の順番)。"""
+        if getattr(self, 'dead_stop', None) is None:  # 旗 OFF・__init__ を通らない試験の写し
+            return None
+        dead = self.terminal.update(frame, stamp)
+        self.dead_stop.observe(dead, stamp)
+        return dead
 
     def observed_board(self, side: Any, idx: int) -> Any:
         """後段の浮遊除去・確定履歴補完を予測用の画像観測へ混入させない。"""

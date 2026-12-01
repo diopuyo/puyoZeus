@@ -18,12 +18,15 @@ from .dshow_color import (COLOR_CORRECTION_MODES, DEFAULT_COLOR_CORRECTION, corr
                           fourcc_to_str, resolve_correction)
 from .live_source import CapturedFrame, FrameSource, NATIVE_SIZE, RECOGNITION_HZ
 from .live_input_guard import FrameContinuity
+from .live_frozen_input import FrozenInput
+from .live_assist_signal import DIRECTORY_ENV, InputSignal, REOPEN_LIMIT
 from . import live_stage_timing as timing
 from .live_border_grace import wrap_verifier, verify_screen
 from .live_screen_errors import check_screen
 from . import live_verify_reasons as reasons
 from . import live_verify_split as split
 from . import live_verify_entry as entry
+from .live_match_end_feed import result_animation_enabled
 
 ASPECT_TOLERANCE = 0.01
 VERIFY_PERIOD_SEC = 1.0
@@ -94,18 +97,27 @@ class PuyoScreenVerifier:
     check_feedback = True
     # live_verify_soft_hold が ON のときだけ、直近の失敗の段を failure に残す (OFF は何も残さず従来と同一)。
     _record_failure = False
+    _entry_alignment = None
+    _allow_single_score = False
     failure: split.VerifyFailure | None = None
 
-    def __init__(self, relaxed: bool = False, check_feedback: bool = True) -> None:
+    def __init__(self, relaxed: bool = False, check_feedback: bool = True, *,
+                 allow_entry_alignment: bool = True) -> None:
         from src.board_grid_detector import BoardGridDetector
         from src.image_reader import DEFAULT_P1_REGION, DEFAULT_P2_REGION
         from src.score_ocr import ScoreOcr
         self.grid = BoardGridDetector()
         self.score = ScoreOcr.load_default()
+        from src.production_config import LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT
+        if allow_entry_alignment and os.getenv(
+                'PUYO_LIVE_ENTRY_SCORE_ALIGNMENT', str(int(LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT))) == '1':
+            from .live_entry_score_alignment import EntryScoreAlignment
+            self._entry_alignment = EntryScoreAlignment(self.score)
         self.regions = (DEFAULT_P1_REGION, DEFAULT_P2_REGION)
         self.relaxed = relaxed
+        self._allow_single_score = relaxed and os.getenv('PUYO_LIVE_SINGLE_SCORE_WITH_BOARDS', '0') == '1'
         self.check_feedback = check_feedback
-        self._record_failure = split.enabled()
+        self._record_failure = split.enabled() or result_animation_enabled()
 
     def _fail(self, stage: str, side: str = '', failed_edges: int | None = None) -> bool:
         """不合格を返す。ON のときだけ、どの段で落ちたかを残す。"""
@@ -132,6 +144,11 @@ class PuyoScreenVerifier:
             return True
         formula = bool(self.score.read_formula_side(image, side).valid) if self.relaxed else None
         passed = self.relaxed and bool(formula)
+        if not passed and self._entry_alignment is not None:
+            value = self._entry_alignment.read(image, side)
+            if value is not None:
+                reasons.side_detail('score', passed=True, ocr_ok=True, value=value, formula_valid=formula)
+                return True
         reasons.side_detail('score', passed=passed, ocr_ok=False, value=None, formula_valid=formula)
         return passed
 
@@ -144,6 +161,7 @@ class PuyoScreenVerifier:
                        **reasons.feedback_values())
         if self.feedback:
             return self._fail(split.STAGE_FEEDBACK)
+        missing_score = False
         for side, region in zip(('1P', '2P'), self.regions):
             reasons.select_side(side)
             x, y = region.x-GRID_MARGIN, region.y-GRID_MARGIN
@@ -152,7 +170,10 @@ class PuyoScreenVerifier:
             grid = self.grid.detect(crop)
             reasons.side_detail('grid', detected=grid is not None)
             if not self.score_ok(image, side):
-                return self._fail(split.STAGE_SCORE, side)
+                # 両盤の位置確認は続ける。両側とも得点・式が読めない画像は保留する。
+                if not self._allow_single_score or missing_score:
+                    return self._fail(split.STAGE_SCORE, side)
+                missing_score = True
             if grid is None:
                 if not self._border_ok(crop, region, side):
                     return False
@@ -237,6 +258,8 @@ class DirectShowSource(FrameSource):
 
     # live_verify_soft_hold が ON のときだけ、保留の入力診断へ失敗の種別を足す (OFF の診断は従来と同じ)。
     _split_diagnostics = False
+    _result_animation_enabled = False
+    result_animation_sample: tuple[np.ndarray, float] | None = None
 
     def __init__(self, config: DeviceConfig, duration: float,
                  on_hold: Callable[[], None],
@@ -257,12 +280,20 @@ class DirectShowSource(FrameSource):
         from .live_color_buffer import configured_corrector
         self._color_corrector = configured_corrector()
         self.input_diagnostics: dict[str, Any] = {}
-        self._split_diagnostics = split.enabled()
+        self._result_animation_enabled = result_animation_enabled()
+        self._split_diagnostics = split.enabled() or self._result_animation_enabled
         from .live_degrade import EventPriority
         self.event_priority = EventPriority()
         self._buffered_capture = self.event_priority.enabled or c_enabled('live_capture_thread')
         from .live_capture_reconnect import make_reconnector
         self._reconnector = make_reconnector()   # 既定 OFF は None (従来どおり 1 回だけ開く)
+        directory = os.getenv(DIRECTORY_ENV)
+        self._assist = InputSignal(Path(directory)) if directory else None
+        if self._assist:
+            from .live_capture_reconnect import CaptureReconnector
+            self._buffered_capture = True
+            self._reconnector = self._reconnector or CaptureReconnector()
+        self._input_guard = FrozenInput(assist=bool(self._assist))
         self._read_ok = True
         self._feedback_checked_at = float('-inf')
         self._feedback_present = False
@@ -273,7 +304,7 @@ class DirectShowSource(FrameSource):
             return self.capture_factory(self.config.index, cv2.CAP_DSHOW)
         from .live_capture_buffer import BufferedCapture
         return BufferedCapture(self.capture_factory, (self.config.index, cv2.CAP_DSHOW),
-                               self.event_priority, self.clock, expose_metadata=c_enabled('live_capture_thread'))
+                               self.event_priority, self.clock, expose_metadata=bool(self._assist) or c_enabled('live_capture_thread'))
 
     def _configure(self, capture: Any) -> None:
         """開いた直後の機器へ解像度・FPS を要求し、色補正の要否を決める (起動時と再接続時で共通)。"""
@@ -282,18 +313,29 @@ class DirectShowSource(FrameSource):
         capture.set(cv2.CAP_PROP_FPS, RECOGNITION_HZ)
         self._correct_color = self._decide_color_correction(capture)
 
-    def _maintain(self, capture: Any, origin: float, now: float) -> Any:
+    def _maintain(self, capture: Any, origin: float, now: float, frozen: bool = False) -> Any:
         """既定 OFF の再接続 (live_capture_reconnect)。読めない状態が続いたら機器を作り直して返す。
         OFF (None) では何もしない。直前の機器は必ず解放してから新しい機器を開く。"""
         reconnector = self._reconnector
-        if reconnector is None or not reconnector.due(self._read_ok, self._read_ok or capture.isOpened(), now):
+        manual = self._assist is not None and self._assist.manual(now)
+        if self._assist and not manual and not self._read_ok and self._assist.attempts >= REOPEN_LIMIT:
+            return capture
+        if frozen and not manual:
+            if self._assist and self._assist.attempts >= REOPEN_LIMIT:
+                return capture
+            reconnector = self._input_guard.reconnector
+        elif not manual and (reconnector is None or not reconnector.due(
+                self._read_ok, self._read_ok or capture.isOpened(), now)):
             return capture
         capture.release()
         fresh = self._capture()
         if self._buffered_capture:
             fresh.origin, fresh.duration = origin, self.duration
         self._configure(fresh)
-        reconnector.record_attempt(bool(fresh.isOpened()), self.clock())
+        reason = 'manual' if manual else 'frozen' if frozen else None
+        reconnector.record_attempt(bool(fresh.isOpened()), self.clock(), reason=reason)
+        if self._assist and not manual:
+            self._assist.attempts += 1
         return fresh
 
     def _read(self, capture: Any) -> tuple[float, Any, tuple[int, int] | None]:
@@ -386,6 +428,15 @@ class DirectShowSource(FrameSource):
             if heartbeat is not None:
                 heartbeat.close()
 
+    def _transport(self, capture: Any, origin: float, captured: float, normalized: Any,
+                   size: tuple[int, int] | None, continuity: FrameContinuity) -> tuple[bool, Any]:
+        ready = normalized is not None and timing.measure(
+            'continuity', continuity.ready, normalized, size, captured)
+        guard = self._input_guard
+        frozen_due = guard.active and guard.observe(continuity, ready, normalized is not None,
+                                                    self._read_ok, captured)
+        return ready, self._maintain(capture, origin, captured, frozen_due)
+
     def _frames(self, heartbeat: Any = None) -> Iterator[CapturedFrame]:
         capture = self._capture()
         origin, last_verify, verified = self.clock(), float('-inf'), False
@@ -399,15 +450,15 @@ class DirectShowSource(FrameSource):
         try:
             verifier = wrap_verifier(self.verifier or PuyoScreenVerifier(
                 relaxed=self.config.relaxed_verify, check_feedback=False))
+            self.entry_score_alignment = getattr(getattr(verifier, 'base', verifier), '_entry_alignment', None)
+            self.screen_verifier = verifier
             async_screen = self._screen_state(verifier)
             self._configure(capture)
             while self.clock()-origin < self.duration:
                 if heartbeat is not None:
                     heartbeat.beat()
                 captured, normalized, size = self._read(capture)
-                capture = self._maintain(capture, origin, captured)
-                transport_ready = normalized is not None and timing.measure(
-                    'continuity', continuity.ready, normalized, size, captured)
+                transport_ready, capture = self._transport(capture, origin, captured, normalized, size, continuity)
                 if async_screen is not None:
                     verified, fail_streak = self._async_check(async_screen, normalized, size,
                                                               captured, transport_ready)
@@ -420,8 +471,12 @@ class DirectShowSource(FrameSource):
                                             captured, size, screen_generation)
                     verified, fail_streak = self._judge(passed, verified, fail_streak)
                     last_verify = captured
-                if self._hold_input(verified, transport_ready, normalized, captured,
-                                    continuity, fail_streak, async_screen or verifier):
+                held = self._hold_input(verified, transport_ready, normalized, captured,
+                                        continuity, fail_streak, async_screen or verifier)
+                if self._assist:
+                    guard = self._input_guard
+                    self._assist.observe(guard.reason, not held and transport_ready, time.monotonic(), guard.repeated_sec)
+                if held:
                     continue
                 elapsed = captured-origin
                 yield CapturedFrame(round(elapsed*RECOGNITION_HZ), elapsed,
@@ -453,7 +508,14 @@ class DirectShowSource(FrameSource):
             return False
         if self.on_match_end_hold is not None:
             self._feed_match_end_hold(image, captured, ready)
-        self._screen_hold(ready, image, continuity, streak, verifier)
+        reason = self._input_guard.reason if self._input_guard.display else None
+        if self._result_animation_enabled and ready and image is not None:
+            self.result_animation_sample = (image, captured)
+        try:
+            self._screen_hold(ready, image, continuity, streak, verifier, reason)
+        finally:
+            if self._result_animation_enabled:
+                self.result_animation_sample = None
         return True
 
     def _feed_match_end_hold(self, image: Any, captured: float, ready: bool) -> None:
@@ -462,7 +524,8 @@ class DirectShowSource(FrameSource):
         allowed = False
         if ready:
             if self._match_end_hold_verifier is None:
-                self._match_end_hold_verifier = PuyoScreenVerifier(relaxed=self.config.relaxed_verify)
+                self._match_end_hold_verifier = PuyoScreenVerifier(
+                    relaxed=self.config.relaxed_verify, allow_entry_alignment=False)
             allowed = eligible(image, self._match_end_hold_verifier, feedback_present=self._feedback_present)
         self.on_match_end_hold(image if allowed else None, captured)
 
@@ -482,16 +545,19 @@ class DirectShowSource(FrameSource):
         return result
 
     def _screen_hold(self, ready: bool, image: Any, continuity: FrameContinuity,
-                     streak: int, verifier: Any) -> None:
+                     streak: int, verifier: Any, reason: str | None = None) -> None:
         """保留通知はworkerではなく、入力所有者から従来どおり発行する。"""
         from .distribution_input import is_obs_stopped
         self.input_diagnostics = dict(transport_ready=ready, normalized=image is not None,
             continuity=dict(continuity.diagnostics) if image is not None else None,
             verifier_fail_streak=streak, verifier_fail_limit=self.config.verify_fail_streak)
+        if reason is not None:
+            self.input_diagnostics['transport_reason'] = reason
         if self._split_diagnostics:
             self.input_diagnostics.update(split.diagnostics(getattr(verifier, 'failure', None), ready))
         if self.on_status:
-            self.on_status('verifying' if not ready else
+            transport_phase = 'frozen' if reason == 'repeated' else 'verifying'
+            self.on_status(transport_phase if not ready else
                            'obs_stopped' if check_screen('obs_stopped', is_obs_stopped, image) else
                            'overlay_feedback' if getattr(verifier, 'feedback', False) else 'no_puyo_screen')
         else:

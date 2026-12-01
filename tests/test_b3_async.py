@@ -96,3 +96,20 @@ def test_nonfinite_prediction_becomes_failure(tmp_path: Path) -> None:
     assert result['error'].startswith('ValueError')
     assert result['raw_probability'] is None
     assert result['timings']['inference_ms'] >= 0
+
+def test_async_ledger_follows_input_and_game_across_epochs(tmp_path: Path) -> None:
+    items = iter(replay_inputs(build_record(tmp_path)))
+    state = _StateLoop(TimingTable(), 'live', True, False, None)
+
+    def accept(source: str, game: int, epoch: int) -> object:
+        frame, _, _ = next(items)
+        frame = dict(frame, continuity_source=source, game_idx=game)
+        state.accept(packet((frame, (), ()), epoch))
+        assert state.rows.state.continuous_ledger
+        return state.rows.state.sl
+
+    first = accept('camera-a', 1, 1)
+    assert accept('camera-a', 1, 2) is first
+    second = accept('camera-a', 2, 2)
+    assert second is not first
+    assert accept('camera-b', 2, 3) is not second

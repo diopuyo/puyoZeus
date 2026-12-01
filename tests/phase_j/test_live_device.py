@@ -148,6 +148,23 @@ def test_formula_alone_does_not_pass_without_board(monkeypatch: pytest.MonkeyPat
     assert not _fake_verifier(None, False, relaxed=True)(image)
 
 
+@pytest.mark.parametrize('readable,boards,expected', [
+    (('1P',), (True, True), True), (('2P',), (True, True), True),
+    ((), (True, True), False), (('1P',), (True, False), False),
+    (('2P',), (False, True), False)])
+def test_single_score_requires_both_boards(monkeypatch: pytest.MonkeyPatch,
+                                           readable: tuple[str, ...], boards: tuple[bool, bool],
+                                           expected: bool) -> None:
+    from src.phase_j import live_device
+    verifier = _fake_verifier(None, False, relaxed=True)
+    verifier._allow_single_score = True
+    verifier.check_feedback = False
+    verifier.score.read_side = lambda image, side: (0 if side in readable else None, 1.)
+    positions = iter(boards)
+    monkeypatch.setattr(live_device, 'frame_border_matches', lambda *args, **kwargs: next(positions))
+    assert verifier(np.zeros((1080, 1920, 3), np.uint8)) == expected
+
+
 def test_high_stack_top_edge_accepted_only_when_top_exempt() -> None:
     crop = _frame_crop(top=False)
     assert not frame_border_matches(crop, BOARD_W, BOARD_H)

@@ -1,4 +1,5 @@
 ﻿"""配信の準備を模擬OBSと模擬状態で確認する。ゲーム画像は使わない。"""
+from collections.abc import Callable
 from pathlib import Path
 import os
 import threading
@@ -41,14 +42,6 @@ def frame(page: Page, name: str) -> None:
     page.screenshot(path=str(FRAMES / (name + '.png')), full_page=True)
 
 
-def publish(page: Page, calibration: str, running: bool = True) -> None:
-    page.evaluate('''([calibration,running])=>{
-      const state=window.lastDistributionState;
-      state.running=running;state.diagnostics={calibration,match_phase:'playing'};
-      renderDistributionUX(state);
-    }''', [calibration, running])
-
-
 @pytest.mark.parametrize('size', SIZES)
 @pytest.mark.parametrize('language', ['ja', 'en'])
 def test_stream_journey(browser: Browser, distribution: tuple, size: tuple, language: str) -> None:
@@ -84,18 +77,38 @@ def test_stream_journey(browser: Browser, distribution: tuple, size: tuple, lang
         page.close();server.shutdown()
 
 
-def verify_analysis(page: Page, runtime: object, language: str, size: tuple) -> None:
+def publish(page: Page, calibration: str, running: bool = True) -> None:
+    page.evaluate('''([calibration,running])=>{
+      const state=window.lastDistributionState;
+      state.running=running;state.diagnostics={calibration,match_phase:'playing'};
+      renderDistributionUX(state);
+    }''', [calibration, running])
+
+
+def mock_analysis_updates(page: Page, runtime: object) -> Callable[[str], None]:
+    calibration = 'ready'
     page.route('**/api/state', lambda route: route.fulfill(json={
         **page.evaluate('window.lastDistributionState'), 'running': True,
         'settings': {**runtime.settings, 'obs_password': None},
-        'diagnostics': {'calibration': 'ready', 'match_phase': 'playing'}}))
-    publish(page, 'ready')
+        'diagnostics': {'calibration': calibration, 'match_phase': 'playing'}}))
+
+    def update(value: str) -> None:
+        nonlocal calibration
+        calibration = value
+        page.evaluate('appNotice()')
+
+    return update
+
+
+def verify_analysis(page: Page, runtime: object, language: str, size: tuple) -> None:
+    update = mock_analysis_updates(page, runtime)
+    update('ready')
     expect(page.locator('#step-camera-mark')).to_have_text('✓')
     expect(page.locator('#stream-steps')).not_to_have_attribute('open', '')
     expect(page.locator('#toggle-runtime')).to_have_text('Stop analysis' if language == 'en' else '解析を止める')
     frame(page, f'{language}_{size[0]}_playing')
     assert load_settings(runtime.root)['stream_camera_done']
-    publish(page, 'overlay_feedback')
+    update('overlay_feedback')
     expect(page.locator('#step-camera')).to_have_class('output needs-attention')
     expect(page.locator('#stream-steps')).to_have_attribute('open', '')
     expect(page.locator('#app-notice a')).to_have_attribute('href', '#step-camera')

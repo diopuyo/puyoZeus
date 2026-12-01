@@ -17,6 +17,14 @@ class RawScores:
     score_2p: int | None
 
 
+def share_aligned_ocr(owner: Any, observation: Any) -> None:
+    """試作中は位置・同一コマの読取結果を含む主OCRをB3でも使う。"""
+    main_ocr = getattr(owner, '_score_ocr', None)
+    if (getattr(main_ocr, '_auto_align', None) is not None
+            or getattr(owner, '_match_score_alignment', None) is not None):
+        observation.ocr = main_ocr
+
+
 def prepare(owner: Any) -> None:
     """早期returnや同一indexの再投入でも前回の値を使わない。"""
     owner._live_share_scores = os.environ.get('PUYO_B3_SHARE_SCORE_READ') == '1'

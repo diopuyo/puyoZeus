@@ -37,6 +37,7 @@ from src import next_recolor_pair_guard
 from src.row1_guard import Row1Guard
 from src.hidden_row_inferrer import infer_hidden_row
 from src.probabilistic_board import ProbabilisticBoard
+from src import spawn_slide_clear as _spawn_clear
 from src.board_state_machine import (
     BoardState,
     BoardStateMachine,
@@ -373,6 +374,7 @@ from src.score_zero import (
 )
 from src.telop_detector import TelopDetector, TelopResult
 from src.chain_boundary_visual import incoming_ojama
+from src.formula_link_number import link_count
 from src.next_slide_detector import (
     NextSlideDetector,
     SlideMotionResult,
@@ -2238,15 +2240,31 @@ class RecognitionPipeline:
         # Phase I R-7: NEXT ROI スライド motion 検出器 (1P/2P 別 instance)。
         # 毎 frame の (prev, curr) BGR 比較で「ツモが置かれた」signal を取得し
         # TsumoPhaseDetector の TSUMO_FALL → STABLE 遷移を補強。
-        self._chain_end_ojama_signal = os.environ.get("PUYO_CHAIN_END_OJAMA_SIGNAL", "0") == "1"
-        self._next_slide_effect_guard = os.environ.get("PUYO_NEXT_SLIDE_EFFECT_GUARD", "0") == "1"
+        # 実物の境界が来るまで同一連鎖を保持する試作。配信既定は変更しない。
+        self._chain_continuity = os.environ.get("PUYO_CHAIN_CONTINUITY", "0") == "1"
+        from src.chain_start_board import ChainStartBoard
+        self._continuity_boards = {side: ChainStartBoard() for side in ("1P", "2P")} if self._chain_continuity else {}
+        # W72 (11/22): 連鎖をつなぐ旗の時だけ、同じ確定盤からの盤の計算による早出しを二度出さない
+        from src.same_board_refire_guard import SameBoardRefireGuard
+        self._same_board_refire = SameBoardRefireGuard() if self._chain_continuity else None
+        # W72 の残り (11/23): 連鎖らしい状態が途切れた後に操作中の組が見えたら、閉じていない記録を閉じる。
+        from src.continuity_tsumo_close import TsumoChainClose
+        self._tsumo_chain_close = TsumoChainClose() if self._chain_continuity else None
+        # 閉じる合図を取りこぼした記録を、時間 (a) と試合の境目 (b) で閉じる (既定 OFF の別々の旗、src/continuity_idle_close.py)。
+        from src.continuity_idle_close import ChainIdleClose, DROP_ENV, idle_close_sec, match_end_close_enabled
+        _idle_close = ChainIdleClose(idle_close_sec(), match_end_close_enabled(), os.environ.get(DROP_ENV) == "1")
+        self._chain_idle_close = _idle_close if self._chain_continuity and _idle_close.enabled else None
+        from src.continuity_ojama_reopen import OjamaCloseReopen
+        self._ojama_reopen = OjamaCloseReopen() if self._chain_continuity else None
+        self._chain_end_ojama_signal = self._chain_continuity or os.environ.get("PUYO_CHAIN_END_OJAMA_SIGNAL", "0") == "1"
+        self._next_slide_effect_guard = self._chain_continuity or os.environ.get("PUYO_NEXT_SLIDE_EFFECT_GUARD", "0") == "1"
         self._enable_slide_detector = bool(enable_next_slide_detector)
         self._slide_detector_1p: NextSlideDetector | None = (
-            NextSlideDetector(side="1P")
+            NextSlideDetector(side="1P", fast_gray=self._chain_continuity)
             if self._enable_slide_detector else None
         )
         self._slide_detector_2p: NextSlideDetector | None = (
-            NextSlideDetector(side="2P")
+            NextSlideDetector(side="2P", fast_gray=self._chain_continuity)
             if self._enable_slide_detector else None
         )
         # 前 frame の BGR (slide motion 比較用)。最初の 1 frame は None。
@@ -2254,9 +2272,22 @@ class RecognitionPipeline:
         # Score tracker (任意): ScoreOcr が無ければ delta=0 固定
         self._score_ocr = score_ocr
         from src.score_roi_alignment import ScoreRoiAlignment
-        self._score_roi_alignment = (
-            ScoreRoiAlignment(score_ocr) if enable_score_roi_alignment and score_ocr else None
-        )
+        from src.production_config import MATCH_SCORE_ALIGNMENT_DEFAULT
+        self._score_roi_alignment = None
+        self._match_score_alignment = None
+        if score_ocr is not None and os.environ.get(
+            'PUYO_MATCH_SCORE_ALIGNMENT', str(int(MATCH_SCORE_ALIGNMENT_DEFAULT)),
+        ) == '1':
+            from src.match_score_alignment import MatchScoreAlignment
+            self._match_score_alignment = MatchScoreAlignment(score_ocr)
+            # 同じ位置を他の自動補正が試合中に動かさないようにする。
+            if getattr(score_ocr, '_auto_align', None) is not None:
+                score_ocr._auto_align = None
+        elif enable_score_roi_alignment and score_ocr:
+            self._score_roi_alignment = ScoreRoiAlignment(score_ocr)
+        auto_align = getattr(score_ocr, '_auto_align', None)
+        if auto_align is not None:
+            auto_align.bootstrap = self._score_roi_alignment
         self._placement_reconcile = None
         if enable_placement_signal_reconcile:
             from src.placement_signal_runtime import PlacementSignalRuntime
@@ -2847,6 +2878,12 @@ class RecognitionPipeline:
         self._chain_sim: _ChainSimulator = _ChainSimulator(
             exclude_hidden_row_from_pop=_GHOST_RULE,
         )
+        # W72 (11/23): 連鎖をつなぐ旗の時、終わった連鎖を古い盤から計算し直した記録 (こだま) を作らない。
+        from src.chain_echo_guard import ChainEchoGuard
+        self._chain_echo_guard = ChainEchoGuard(self._chain_sim) if self._chain_continuity else None
+        # W72 (11/24): 得点の枠合わせが済んだ側で、式が 1 秒以内に出ない連鎖の記録は公開しない (src/chain_formula_gate.py)。
+        from src.chain_formula_gate import ChainFormulaGate, enabled as _formula_gate_enabled
+        self._chain_formula_gate = ChainFormulaGate() if _formula_gate_enabled() else None
         # T4 PuyoErasureMonitor: STABLE 中「色→EMPTY」 遷移を自動検知。
         # 1P/2P 独立 instance。試合切替時は reset() で消去。
         from src.puyo_erasure_monitor import PuyoErasureMonitor as _PEM
@@ -4463,10 +4500,23 @@ class RecognitionPipeline:
         self._live_delta_cache = None
         self._live_boundary_cache = None
         self._light_consumption = None
+        match_alignment = getattr(self, '_match_score_alignment', None)
+        if match_alignment is not None:
+            match_alignment.reset()
         if self._placement_reconcile is not None:
             self._placement_reconcile.reset()
         self._sm_1p.reset()
         self._sm_2p.reset()
+        if getattr(self, "_tsumo_chain_close", None) is not None:
+            self._tsumo_chain_close.reset()
+        if getattr(self, "_chain_idle_close", None) is not None:
+            self._chain_idle_close.reset()
+        if getattr(self, "_ojama_reopen", None) is not None:
+            self._ojama_reopen.reset()
+        if getattr(self, "_chain_echo_guard", None) is not None:
+            self._chain_echo_guard.reset()
+        if getattr(self, "_chain_formula_gate", None) is not None:
+            self._chain_formula_gate.reset()
         self._gen_1p.reset()
         self._gen_2p.reset()
         self._drift_1p.reset()
@@ -4622,6 +4672,8 @@ class RecognitionPipeline:
         if self._slide_detector_2p is not None:
             self._slide_detector_2p.reset()
         self._prev_frame = None
+        for history in getattr(self, "_continuity_boards", {}).values():
+            history.reset()
         # T4: PuyoErasureMonitor + StaticBoardMask もリセット
         self._erasure_monitor_1p.reset()
         self._erasure_monitor_2p.reset()
@@ -5251,9 +5303,11 @@ class RecognitionPipeline:
             self._prev_confirmed_2p if self._prev_confirmed_2p is not None
             else cnn_2p
         )
+        self._observe_chain_echo(time_sec)
         if is_active and self._chain_tracker_1p is not None:
             ev = self._chain_tracker_1p.update(time_sec, board_for_tracker_1p)
-            if ev is not None and not chain_banned:
+            if (ev is not None and not chain_banned
+                    and not self._is_chain_echo("1P", ev, board_for_tracker_1p, time_sec)):
                 self._active_chain_1p = ev
                 # 反復5 Step2: 物理推論スルー開始 (起点盤面から連鎖を前進)
                 self._start_chain_estimate("1P", ev)
@@ -5288,7 +5342,8 @@ class RecognitionPipeline:
                 self._chain_start_next_1p = self._last_seen_next_1p
         if is_active and self._chain_tracker_2p is not None:
             ev = self._chain_tracker_2p.update(time_sec, board_for_tracker_2p)
-            if ev is not None and not chain_banned:
+            if (ev is not None and not chain_banned
+                    and not self._is_chain_echo("2P", ev, board_for_tracker_2p, time_sec)):
                 self._active_chain_2p = ev
                 # 反復5 Step2: 物理推論スルー開始 (起点盤面から連鎖を前進)
                 self._start_chain_estimate("2P", ev)
@@ -5371,8 +5426,15 @@ class RecognitionPipeline:
         # 4. score 差分
         # 得点セルと式の共通キャッシュを作る前に、入力単位の枠を確定する。
         alignment = getattr(self, '_score_roi_alignment', None)
-        if alignment is not None:
+        match_alignment = getattr(self, '_match_score_alignment', None)
+        if match_alignment is not None:
+            if is_active and not match_end_locked:
+                match_alignment.observe_match(frame, time_sec, self._match_active_started_time)
+        elif alignment is not None:
             alignment.observe(frame, time_sec)
+            auto_align = getattr(self._score_ocr, '_auto_align', None)
+            if auto_align is not None:
+                auto_align.adopt_bootstrap(self._score_ocr)
         # 修正1 (2026-07-30): 生 score 値 (_score_ocr_val_Xp) も同時に受け取り、
         # 機能D (_check_formula_detected) が同一 frame・同一 side のスコアを
         # 再度フルで読み直す (score_ocr.read_side 完全重複呼び出し) のを防ぐ。
@@ -5527,9 +5589,11 @@ class RecognitionPipeline:
         if self._enable_formula_value_read and is_active:
             self._formula_last_read_1p = self._read_formula_value(
                 frame, "1P", _score_ocr_val_1p, _score_cells_1p, _score_confs_1p,
+                time_sec=time_sec,
             )
             self._formula_last_read_2p = self._read_formula_value(
                 frame, "2P", _score_ocr_val_2p, _score_cells_2p, _score_confs_2p,
+                time_sec=time_sec,
             )
             if self._formula_accum_1p is not None and self._formula_last_read_1p is not None:
                 self._formula_new_step_1p = self._formula_accum_1p.update(
@@ -5652,6 +5716,12 @@ class RecognitionPipeline:
                 if _updated_2p is not None:
                     chain_ev_2p = _updated_2p
 
+        if self._chain_continuity:
+            chain_ev_1p = self._continuity_formula_event("1P", time_sec, chain_ev_1p,
+                                                       allow_start=is_active and not chain_banned)
+            chain_ev_2p = self._continuity_formula_event("2P", time_sec, chain_ev_2p,
+                                                       allow_start=is_active and not chain_banned)
+
         # 4b. next_pair 検出 (1P/2P 両方、共通色なので detect_both で OK)
         # 2026-05-10: slide motion 中は ネクスト puyo が画面で動いており認識結果が
         # 不安定になるため、 検出結果を None に倒して state machine に渡さない。
@@ -5679,7 +5749,7 @@ class RecognitionPipeline:
                         slide_check_1p = bool(
                             self._slide_detector_1p.update(
                                 self._prev_frame, frame,
-                                **({"verify_motion": True} if self._next_slide_effect_guard
+                                **({"verify_motion": True, "verify_upper": self._chain_continuity} if self._next_slide_effect_guard
                                    and self._active_chain_1p is not None else {}),
                             ).slide_motion,
                         )
@@ -5693,7 +5763,7 @@ class RecognitionPipeline:
                         slide_check_2p = bool(
                             self._slide_detector_2p.update(
                                 self._prev_frame, frame,
-                                **({"verify_motion": True} if self._next_slide_effect_guard
+                                **({"verify_motion": True, "verify_upper": self._chain_continuity} if self._next_slide_effect_guard
                                    and self._active_chain_2p is not None else {}),
                             ).slide_motion,
                         )
@@ -5760,7 +5830,7 @@ class RecognitionPipeline:
         #   ① 次ツモ変化: 連鎖した side の next_pair が chain 開始時から変化
         #   ② 連鎖側お邪魔降下: 連鎖した side の盤面に新規 COLOR_OJAMA 出現
         # どちらかを検知したら chain_ev を None に倒し _active_chain を解放する。
-        if self._enable_game_event_chain_exit and chain_ev_1p is not None:
+        if self._enable_game_event_chain_exit and chain_ev_1p is not None and not self._chain_continuity:
             # X1/X4 ガード: enable_chain_min_display=True 時は抑止条件を先に確認。
             _suppress_1p = (
                 self._enable_chain_min_display
@@ -5779,7 +5849,7 @@ class RecognitionPipeline:
                 chain_ev_1p = None
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
                 self._stash_and_clear_active_chain("1P")
-        if self._enable_game_event_chain_exit and chain_ev_2p is not None:
+        if self._enable_game_event_chain_exit and chain_ev_2p is not None and not self._chain_continuity:
             # X1/X4 ガード: enable_chain_min_display=True 時は抑止条件を先に確認。
             _suppress_2p = (
                 self._enable_chain_min_display
@@ -5850,11 +5920,11 @@ class RecognitionPipeline:
             )
             # W43 (2026-09-17): 掛け算式が読めている間はスライド即終了を抑止する
             # (既定 OFF)。video_38 416.20秒の誤検知 (NEXT 値不変) を直接止める。
-            _formula_hold_1p = self._hold_chain_for_formula("1P", time_sec)
-            _formula_hold_2p = self._hold_chain_for_formula("2P", time_sec)
+            _formula_hold_1p = not self._chain_continuity and self._hold_chain_for_formula("1P", time_sec)
+            _formula_hold_2p = not self._chain_continuity and self._hold_chain_for_formula("2P", time_sec)
             if (
                 _slide_1p_now and self._active_chain_1p is not None
-                and not _suppress_slide_1p and not _formula_hold_1p
+                and (self._chain_continuity or not _suppress_slide_1p) and not _formula_hold_1p
             ):
                 # 1P 側: slide 検知 → CHAIN 即終了
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
@@ -5862,7 +5932,7 @@ class RecognitionPipeline:
                 chain_ev_1p = None
             if (
                 _slide_2p_now and self._active_chain_2p is not None
-                and not _suppress_slide_2p and not _formula_hold_2p
+                and (self._chain_continuity or not _suppress_slide_2p) and not _formula_hold_2p
             ):
                 # 2P 側: slide 検知 → CHAIN 即終了
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
@@ -5870,11 +5940,19 @@ class RecognitionPipeline:
                 chain_ev_2p = None
 
         # 上端への実物の出現は保持中の連鎖イベントより優先する。
-        ojama_end_1p = self._visual_ojama_chain_end("1P", frame, is_active)
-        ojama_end_2p = self._visual_ojama_chain_end("2P", frame, is_active)
+        ojama_end_1p = self._visual_ojama_chain_end("1P", frame, is_active, time_sec)
+        ojama_end_2p = self._visual_ojama_chain_end("2P", frame, is_active, time_sec)
         if ojama_end_1p:
             chain_ev_1p = None
         if ojama_end_2p:
+            chain_ev_2p = None
+        if self._close_chain_on_tsumo("1P", time_sec):
+            chain_ev_1p = None
+        if self._close_chain_on_tsumo("2P", time_sec):
+            chain_ev_2p = None
+        if self._close_chain_on_idle("1P", time_sec, is_active, frame_idx):
+            chain_ev_1p = None
+        if self._close_chain_on_idle("2P", time_sec, is_active, frame_idx):
             chain_ev_2p = None
 
         # 連鎖発火で constraint invalidate (= 連鎖中は puyo 消える + ojama 落下)
@@ -6121,7 +6199,7 @@ class RecognitionPipeline:
                     # 擬似ラベル抽出失敗は本流に影響させない
                     pass
 
-        return self._publish_row1_result(result)
+        return self._publish_formula_gate(self._publish_row1_result(result))
 
     def _publish_row1_result(self, result: PipelineResult) -> PipelineResult:
         """内部履歴・較正・擬似ラベルの更新後に公開盤だけを補正する。"""
@@ -6919,9 +6997,14 @@ class RecognitionPipeline:
             score_estimated = False
             mechanism = CHAIN_MECHANISM_FORMULA_READ
         else:
+            refire = getattr(self, "_same_board_refire", None)
+            if refire is not None and refire.blocked(side, before):
+                return  # W72: 同じ確定盤から盤の計算の早出しを繰り返さない (連鎖をつなぐ旗の時だけ)
             chain_count, verified = self._resolve_formula_chain_count(before)
             if chain_count is None:
                 return  # 起点盤面に連鎖が実在しない (検証ON) → 疑似発火を抑制
+            if refire is not None:
+                refire.remember(side, before)
             # 根治① (W7, 2026-08-13): 既に持っている検証済み ChainResult
             # (verified) から calculate_chain_score() で推定スコアを充填する
             # (追加 simulate ゼロ)。フラグ OFF または verified が None (検証
@@ -6984,6 +7067,7 @@ class RecognitionPipeline:
         cached_score_val: "int | None",
         cell_labels: "tuple[int | None, ...] | None",
         cell_confs: "tuple[float, ...] | None",
+        time_sec: float | None = None,
     ) -> "object | None":
         """根治① (2026-08-24): 掛け算式「左辺×右辺」を 1 サイド分実読する。
 
@@ -7000,11 +7084,14 @@ class RecognitionPipeline:
         if cached_score_val is not None:
             return None  # 通常スコア表示中 (掛け算式と排他)
         try:
-            return self._score_ocr.read_formula_side(
+            result = self._score_ocr.read_formula_side(
                 frame, side,  # type: ignore[arg-type]
                 digit_labels=cell_labels,
                 digit_confs=cell_confs,
             )
+            from src.formula_plausibility import guard_with_history
+            accum = getattr(self, '_formula_accum_' + side.lower(), None)
+            return guard_with_history(result, accum, time_sec)
         except Exception:
             return None  # fail-safe: 読取り失敗は「観測なし」に倒す
 
@@ -7118,6 +7205,41 @@ class RecognitionPipeline:
             )
         return new_ev if time_sec < eff_until else None
 
+    def _continuity_formula_event(self, side: str, now: float, event: "ChainEvent | None",
+                                  allow_start: bool = False) -> "ChainEvent | None":
+        """着地時の予測を実読で確認し、発火直前の観測盤へ更新する。"""
+        from dataclasses import replace
+        reading = getattr(self, "_formula_last_read_" + side.lower())
+        history = self._continuity_boards[side]
+        if reading is None or not reading.valid:
+            return event
+        new_step = getattr(self, '_formula_new_step_' + side.lower()) is not None
+        if allow_start and new_step:
+            # おじゃまで閉じた直後の続きの段なら、閉じた記録へ戻す。同じコマで機能D の早出し (式 2 コマ連続) が
+            # 先に新しい記録を作っていても、それは続きの段の断片なので置き換える (11/23、znpv_01 2P 67.00 秒)。
+            event = self._reopen_after_ojama(side, now, reading) or event
+        if event is None and allow_start and new_step:
+            before = getattr(self, '_prev_confirmed_' + side.lower(), None)
+            self._apply_chain_formula_early_fire(side, now, before)
+            event = getattr(self, '_active_chain_' + side.lower())
+        if event is None:
+            return None
+        accum = getattr(self, "_formula_accum_" + side.lower())
+        trigger = history.trigger_for_steps(event.trigger_sec, accum.steps if accum is not None else ())
+        event = replace(event, trigger_sec=trigger)
+        before = (None if history.checked == event.trigger_sec
+                  else history.find(event, reading, now, self._chain_sim))
+        # 数えた段の数と、式の倍率から出る段の番号の大きい方 (1 段目の式の読み落とし・途中から見た連鎖、src/formula_link_number.py)。
+        count = max(1, link_count(accum.steps) if accum is not None else 1)
+        score = accum.total_power if accum is not None and accum.total_power else reading.product
+        updated = replace(event, before_board=before if before is not None else event.before_board,
+                          mechanism=CHAIN_MECHANISM_FORMULA_READ, chain_count=count,
+                          total_score=score, base_score=score, score_estimated=False)
+        setattr(self, "_active_chain_" + side.lower(), updated)
+        if before is not None:
+            self._start_chain_estimate(side, updated, history.simulation)
+        return updated
+
     def _hold_chain_for_formula(self, side: str, time_sec: float) -> bool:
         """W43 (2026-09-17): 掛け算式が読めている間は active_chain を保持すべきか。
 
@@ -7134,6 +7256,9 @@ class RecognitionPipeline:
         Returns:
             True = 保持 (期限切れ・スライド即終了で落とさない)。
         """
+        if getattr(self, "_chain_continuity", False):
+            # 段間の式欠測や予測時刻の超過だけでは終了させない。
+            return getattr(self, "_active_chain_1p" if side == "1P" else "_active_chain_2p", None) is not None
         if not self._enable_chain_hold_until_formula_quiet:
             return False
         ev = self._active_chain_1p if side == "1P" else self._active_chain_2p
@@ -7199,12 +7324,72 @@ class RecognitionPipeline:
             if self._chain_estimate_last_board_2p is None:
                 self._chain_estimate_last_board_2p = ev.before_board.copy()
 
-    def _visual_ojama_chain_end(self, side: str, frame: np.ndarray, active: bool) -> bool:
-        """既定OFF。確認した落下開始で当該側の連鎖保持を解く。"""
+    def _visual_ojama_chain_end(self, side: str, frame: np.ndarray, active: bool,
+                                time_sec: float | None = None) -> bool:
+        """既定OFF。確認した落下開始で当該側の連鎖保持を解く。
+        連鎖をつなぐ旗の時は、閉じた記録と段を覚えておき、続きの段の式が出たら戻す (src/continuity_ojama_reopen.py)。"""
         if not self._chain_end_ojama_signal or not active:
             return False
         event = self._active_chain_1p if side == "1P" else self._active_chain_2p
-        if event is None or not incoming_ojama(self._prev_frame, frame, side):
+        if event is None or not incoming_ojama(self._prev_frame, frame, side,
+                                               reject_static=getattr(self, "_chain_continuity", False)):
+            return False
+        reopen = getattr(self, "_ojama_reopen", None)
+        accum = getattr(self, "_formula_accum_" + side.lower(), None)
+        if reopen is not None and accum is not None and time_sec is not None:
+            reopen.remember(side, time_sec, event, accum.steps)
+        self._stash_and_clear_active_chain(side)
+        return True
+
+    def _reopen_after_ojama(self, side: str, now: float, reading: "FormulaReadResult") -> "ChainEvent | None":
+        """おじゃまで閉じた直後に続きの段の式が出たら、閉じた記録を戻す。戻さない時は None。"""
+        reopen = getattr(self, "_ojama_reopen", None)
+        accum = getattr(self, "_formula_accum_" + side.lower(), None)
+        if reopen is None or accum is None:
+            return None
+        closed = reopen.take(side, now, int(reading.right), accum.step_count)
+        if closed is None:
+            return None
+        accum.restore_prior_steps(closed.steps)
+        setattr(self, "_active_chain_" + side.lower(), closed.event)
+        return closed.event
+
+    def _observe_chain_echo(self, time_sec: float) -> None:
+        """連鎖をつなぐ旗の時だけ。側ごとに、連鎖の記録があった最後の時刻を覚える (src/chain_echo_guard.py)。"""
+        guard = getattr(self, "_chain_echo_guard", None)
+        if guard is None:
+            return
+        guard.observe("1P", self._active_chain_1p is not None, time_sec)
+        guard.observe("2P", self._active_chain_2p is not None, time_sec)
+
+    def _is_chain_echo(self, side: str, event: "ChainEvent", board: "Board | None", time_sec: float) -> bool:
+        """盤の変化から出た連鎖が、終わった連鎖を古い盤から計算し直した物 (こだま) なら True。旗なしは常に False。"""
+        guard = getattr(self, "_chain_echo_guard", None)
+        return guard is not None and guard.is_echo(side, event, board, time_sec)
+
+    def _close_chain_on_tsumo(self, side: str, time_sec: float) -> bool:
+        """連鎖をつなぐ旗の時だけ。連鎖らしい状態が途切れた後の操作中の組で、閉じていない記録を閉じる (W72)。"""
+        closer = getattr(self, "_tsumo_chain_close", None)
+        if closer is None:
+            return False
+        sm = self._sm_1p if side == "1P" else self._sm_2p
+        event = self._active_chain_1p if side == "1P" else self._active_chain_2p
+        if not closer.should_close(side, sm.context.state, time_sec, event):
+            return False
+        self._stash_and_clear_active_chain(side)
+        return True
+
+    def _close_chain_on_idle(self, side: str, time_sec: float, is_active: bool,
+                             frame_idx: int | None = None) -> bool:
+        """連鎖をつなぐ旗の時だけ。最後の動きから時間が経った記録・試合中でないコマの記録を閉じる (既定 OFF の旗)。"""
+        closer = getattr(self, "_chain_idle_close", None)
+        if closer is None:
+            return False
+        event = self._active_chain_1p if side == "1P" else self._active_chain_2p
+        reading = getattr(self, "_formula_last_read_" + side.lower(), None)
+        formula = ((getattr(reading, "left", None), getattr(reading, "right", None))
+                   if reading is not None and getattr(reading, "valid", False) else None)
+        if closer.close_reason(side, time_sec, event, formula, is_active, frame_idx) is None:
             return False
         self._stash_and_clear_active_chain(side)
         return True
@@ -7220,6 +7405,10 @@ class RecognitionPipeline:
         Args:
             side: "1P" または "2P"。
         """
+        if getattr(self, "_chain_continuity", False):
+            accum = getattr(self, "_formula_accum_" + side.lower(), None)
+            if accum is not None:
+                accum.reset()
         if side == "1P":
             if self._active_chain_1p is not None:
                 self._last_chain_event_for_settle_1p = self._active_chain_1p
@@ -7815,6 +8004,8 @@ class RecognitionPipeline:
         # フィルタを通す前の姿を控える (2026-09-19)。下流が「画面が何を示していたか」
         # を必要とするため。出力には影響しない (読む側が居なければ no-op)。
         _raw_cnn_board = cnn_board.copy()
+        if self._chain_continuity:
+            self._continuity_boards[side].push(time_sec, _raw_cnn_board)
         if self._w68_rollback is not None:
             self._w68_rollback[side].before_update(
                 sm.context.confirmed_board, cnn_board, time_sec,
@@ -9302,6 +9493,13 @@ class RecognitionPipeline:
             for c in pair:
                 if c not in (COLOR_EMPTY, COLOR_OJAMA, COLOR_UNKNOWN):
                     ever_seen.add(int(c))
+        # 旗 PUYO_SPAWN_SLIDE_CLEAR (既定 OFF、W71): 状態機械の後の段の書き換えも済んだ所で、
+        # NEXT が動いた = 組が出た瞬間の窒息の升を空に戻す (状態機械の中の片付けと同じ決まり)
+        if _spawn_clear.enabled():
+            if slide_motion:
+                _spawn_clear.apply(ctx)
+            _spawn_clear.apply_landing(ctx)   # 1 組の着地と同じコマで窒息の升が埋まった (3 マス目)
+            _spawn_clear.remember(ctx)
         published_confirmed = ctx.confirmed_board
         if (
             ctx.state == BoardState.STABLE
@@ -9478,6 +9676,24 @@ class RecognitionPipeline:
             landing_chain_started=_landing_chain_started,
         )
 
+
+    def _publish_formula_gate(self, result: PipelineResult) -> PipelineResult:
+        """旗の時だけ。得点の枠合わせが済んだ側で、式が出ない連鎖の記録を公開する結果から外す (src/chain_formula_gate.py)。
+        中の履歴・状態は変えない。旗なしは素通し。"""
+        gate = getattr(self, "_chain_formula_gate", None)
+        if gate is None:
+            return result
+        alignment = (getattr(self, "_match_score_alignment", None)
+                     or getattr(self, "_score_roi_alignment", None))
+        sides = []
+        for side in (result.p1, result.p2):
+            valid = self._row1_formula_visible(side.side)
+            gate.observe(side.side, valid, result.time_sec)
+            ready = gate.ready_for_side(side.side, alignment, valid)
+            sides.append(gate.apply(side.side, side, ready, result.time_sec))
+        if sides[0] is result.p1 and sides[1] is result.p2:
+            return result
+        return replace(result, p1=sides[0], p2=sides[1])
 
     def _row1_formula_visible(self, side: str) -> bool:
         """連鎖状態の残留ではなく、同じコマ・同じ側の掛け算式の実読を使う。"""

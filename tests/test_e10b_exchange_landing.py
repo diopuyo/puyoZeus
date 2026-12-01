@@ -175,3 +175,48 @@ def test_landing_before_score_confirmation_can_release(tracker: object,
     assert projection.death is None
     ExchangeEventOverlay._static(overlay, snapshot, 2.6)
     assert tracker.source == "G_fe"
+
+
+@pytest.mark.parametrize("carry", [False, True])
+def test_same_key_retries_only_pending(tracker: object, monkeypatch: pytest.MonkeyPatch, carry: bool) -> None:
+    from src.exchange_proof_budget import CARRY_ENV
+    monkeypatch.setenv(CARRY_ENV, str(int(carry)))
+    projection, overlay, result, snapshot = setup_projection(tracker)
+    calls = []
+
+    def evaluate(*args: object, **kwargs: object) -> dict:
+        calls.append(args[-1])
+        return dict(source="S3_landing", p1=.5, multi_landing=[dict(budget=dict(pending=len(calls) == 1))])
+
+    monkeypatch.setattr(projection, "_evaluate", evaluate)
+    for stamp in (2., 2.1, 2.2):
+        projection.update(overlay, result, snapshot, stamp)
+    assert calls == ([2., 2.1] if carry else [2.])
+
+
+def test_retry_keeps_probability_until_key_changes(tracker: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import exchange_event_multilanding
+    from src.exchange_proof_budget import CARRY_ENV
+    monkeypatch.setenv(CARRY_ENV, '1')
+    projection, overlay, result, snapshot = setup_projection(tracker)
+    projection.multi_landing_death = True
+    calls = []
+    advance = []
+
+    def probability(*args: object) -> tuple:
+        calls.append(args[-1])
+        return .6, .5, {}
+
+    def multiline(p: object, ov: object, latest: tuple, incoming: list, hands: tuple,
+                  stamp: float, value: dict, context: dict | None) -> dict:
+        advance.append(stamp)
+        return dict(value, multi_landing=[dict(budget=dict(pending=True))])
+
+    monkeypatch.setattr(projection, '_landing_probability', probability)
+    monkeypatch.setattr(exchange_event_multilanding, 'evaluate_multilanding', multiline)
+    monkeypatch.setattr(landing, 'future_send', lambda *args: 1000)
+    for stamp in (2., 2.1):
+        projection.update(overlay, result, snapshot, stamp)
+    snapshot.total_dropped_to_p2 += 1
+    projection.update(overlay, result, snapshot, 2.2)
+    assert calls == [2., 2.2] and advance == [2., 2.1, 2.2]

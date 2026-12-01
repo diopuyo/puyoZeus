@@ -225,13 +225,24 @@ def prove_multilanding(board: Board, queue: tuple, incoming: int, hands: int,
     return dict(dead=False, reason='landing_limit', rounds=rounds, nodes=search.nodes)
 
 
+def proof_node_limit(projection: Any) -> int:
+    """証明 1 つ分のノード上限 (projection の指定が無ければ MAX_SEARCH_NODES)。"""
+    return getattr(projection, 'multilanding_node_limit', None) or MAX_SEARCH_NODES
+
+
+def proof_key(projection: Any, board: Board, queue: tuple, incoming: int,
+              hands: int, elapsed: float, credit: int) -> tuple:
+    """証明の入力そのもの。時間は得点換算レートだけに効くので、レートで持つ。"""
+    grid = board._grid
+    return (grid.tobytes(), grid.shape, grid.dtype.str, queue, incoming, hands,
+            compute_effective_rate(elapsed), credit, proof_node_limit(projection))
+
+
 def cached_proof(projection: Any, board: Board, queue: tuple, incoming: int,
                  hands: int, elapsed: float, credit: int) -> dict:
     """時間は得点換算レートだけに依存するため、同一の証明入力を再利用する。"""
-    grid = board._grid
-    limit = getattr(projection, 'multilanding_node_limit', None) or MAX_SEARCH_NODES
-    key = (grid.tobytes(), grid.shape, grid.dtype.str, queue, incoming, hands,
-           compute_effective_rate(elapsed), credit, limit)
+    limit = proof_node_limit(projection)
+    key = proof_key(projection, board, queue, incoming, hands, elapsed, credit)
     cache = projection.multi_landing_cache
     if key not in cache:
         if len(cache) >= PROOF_CACHE_SIZE:

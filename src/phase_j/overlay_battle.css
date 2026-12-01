@@ -501,6 +501,30 @@ html,body,#stage{background:transparent;overflow:hidden}
 #panel[data-layout=card] .plate{padding:0 4px}
 #panel[data-layout=card] #whole{position:relative;inset:auto;grid-area:spark;min-height:0}
 
+#idle-card:not([hidden]){position:absolute;inset:5px;z-index:9;display:flex;flex-direction:column;
+  justify-content:center;align-items:center;gap:8px;padding:6px;text-align:center;
+  background:var(--pn-bg);color:var(--pn-fg);border-radius:calc(var(--pn-r) - 5px);
+  font:600 20px/1.3 var(--f-ja)}
+#idle-card [hidden]{display:none}
+#idle-card .idle-message{color:var(--pn-sub)}
+#idle-card[data-waiting=true] .idle-message i{display:inline-block;width:.5em;height:.5em;
+  background:currentColor;border-radius:50%;margin-right:.45em;animation:idle-pulse 2.4s ease-in-out infinite}
+@keyframes idle-pulse{50%{opacity:.25}}
+#idle-result{font-size:1.25em}
+#idle-graph{width:86%;height:28%;max-height:100px;background:var(--pn-bg)}
+#idle-graph path{stroke:currentColor;stroke-width:2;vector-effect:non-scaling-stroke}
+#idle-graph .idle-guide{opacity:.25;stroke-width:1}
+#idle-wins,#idle-graph-label{color:var(--pn-sub);font-size:.8em}
+#idle-graph #idle-trace{stroke:url(#idle-colors);stroke-width:3}
+#stage[data-layout=mini] #idle-graph-label{display:none}
+#stage[data-layout=mini] #idle-card{font-size:15px;display:grid;grid-template-columns:1fr 1fr;gap:2px}
+#stage[data-layout=mini] #idle-card[hidden]{display:none}
+#stage[data-layout=mini] #idle-card .idle-message:has(~ #idle-result[hidden]){grid-column:1/-1}
+#stage[data-layout=mini] #idle-card:not([hidden]):has(#idle-result[hidden]){display:flex}
+#stage[data-layout=mini] #idle-graph{height:17px;justify-self:center}
+#stage:has(#idle-card:not([hidden])) :is(#battle-speech,#result-tab,#band){visibility:hidden}
+@media(prefers-reduced-motion:reduce){#idle-card[data-waiting=true] .idle-message i{animation-duration:5s}}
+
 /* 1P 視点の評価値だけを、左右の板の代わりに大きく表示する。 */
 .evaluation-score{display:none}
 #stage[data-value-display=evaluation] .scores{display:none}
@@ -523,3 +547,10 @@ html,body,#stage{background:transparent;overflow:hidden}
   grid-template-columns:58% 1fr;grid-template-areas:"evaluation gauge"}
 #stage[data-value-display=evaluation][data-layout=ribbon] #panel[data-layout=card]{
   grid-template-columns:240px 1fr;grid-template-rows:96px 1fr;grid-template-areas:"evaluation gauge" "spark spark"}
+
+#panel[data-mode=frozen] .meta{
+  display:grid!important;place-items:center;position:absolute;inset:6px;z-index:3;
+  padding:4px 12px;border-radius:inherit;background:var(--pn-bg);color:var(--pn-fg);
+  font:700 20px/1.25 var(--ui);text-align:center;overflow-wrap:anywhere;
+}
+#panel[data-mode=frozen] .brand{display:none}

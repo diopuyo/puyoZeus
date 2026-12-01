@@ -59,24 +59,34 @@ def death_inputs(projection: Any, overlay: Any, latest: tuple, incoming: list) -
 
 def hidden_proof(projection: Any, bound: dict, queue: tuple, incoming: int,
                  hands: int, elapsed: float, stamp: float) -> dict:
-    """最大打ち返しの全同点盤面が死亡する場合だけ証明成立とする。"""
+    """最大打ち返しの全同点盤面が死亡する場合だけ証明成立とする。
+
+    旗 PUYO_PROOF_BUDGET が ON のときだけ、1 要求の決まった予算の分だけ証明を進め、続きは場面ごとに
+    覚えて次の要求で進める。済むまでは dead=False・証明中 (src/exchange_proof_budget.py、監査は 'budget')。
+    """
     from src.exchange_event_multilanding import cached_proof
+    from src.exchange_proof_budget import budgeted_proofs, enabled
     if bound.get('prefire'):
         row = bound['audit']
         row['used'], row['uses'] = True, row['uses']+1
     else:
         projection.hidden_death.mark_used(bound, stamp)
-    results = []
-    for value in bound['options']:
-        board = Board()
-        board._grid = np.asarray(value['board'], dtype=board._grid.dtype)
-        result = cached_proof(projection, board, queue, incoming, hands, elapsed, 0)
-        results.append(result)
-        if not result['dead']:
-            break
+    audit: dict = {}
+    if enabled():
+        results, audit = budgeted_proofs(projection, bound['options'], queue, incoming, hands, elapsed)
+    else:
+        results = []
+        for value in bound['options']:
+            board = Board()
+            board._grid = np.asarray(value['board'], dtype=board._grid.dtype)
+            result = cached_proof(projection, board, queue, incoming, hands, elapsed, 0)
+            results.append(result)
+            if not result['dead']:
+                break
     return dict(dead=all(r['dead'] for r in results),
         reason='prefire_maximum_response' if bound.get('prefire') else 'hidden_maximum_response',
-        maximum_score=bound['score'], tied_boards=len(bound['options']), checked=len(results), proofs=results)
+        maximum_score=bound['score'], tied_boards=len(bound['options']), checked=len(results), proofs=results,
+        **audit)
 
 
 def maximum_response(projection: Any, chain: Any) -> dict | None:

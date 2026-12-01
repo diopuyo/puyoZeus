@@ -31,6 +31,7 @@ STOPPED_DETAIL_ERROR = 12
 STOPPED_LOGO_ROWS, STOPPED_LOGO_COLUMNS = slice(6, 32), slice(35, 61)
 STOPPED_CAMERA_ROWS, STOPPED_CAMERA_COLUMNS = slice(38, 48), slice(43, 53)
 MESSAGES = {
+    'frozen': '映像が止まっています（ゲーム機・キャプチャの画面を確認してください） / Video is frozen. Check the console or capture screen.',
     'waiting': '試合が映るのを待っています / Waiting for a match to appear',
     'obs_stopped': 'OBS の仮想カメラが止まっています。OBS の「仮想カメラ開始」を押してください / OBS Virtual Camera has stopped. Click Start Virtual Camera in OBS.',
     'ready': 'ゲーム画面を確認しました / Game input verified',

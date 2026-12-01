@@ -66,6 +66,7 @@ class DistributionRuntime:
         self.port = 0
         self.error: dict[str, Any] = {}
         self.latest: dict[str, Any] = {}
+        self._worker_wins: dict[str, dict[str, int]] = {}
         self.input_probe: dict[str, Any] = {}
         self.update: dict[str, Any] = {}
         from .distribution_update import UpdateController
@@ -90,6 +91,8 @@ class DistributionRuntime:
         self.start_thread: threading.Thread | None = None
         self.shortcut_warning = ''
         self.update_checked = False
+        from .distribution_assist import Assist, enabled
+        self.assist = Assist(self) if enabled() else None
         if configuration_error:
             self.record_failure('configuration_error', configuration_error)
 
@@ -178,12 +181,30 @@ class DistributionRuntime:
         finally:
             self.scanning = False
 
+    def with_stream_wins(self, data: dict[str, Any]) -> dict[str, Any]:
+        """読み取り側の再起動をまたぎ、このアプリを起動してからの勝ち数を返す。"""
+        session = data.get('identity', {}).get('session_id')
+        wins = data.get('session_wins')
+        with self.lock:
+            if session and wins:
+                previous = self._worker_wins.get(session, {})
+                self._worker_wins[session] = {
+                    side: max(previous.get(side, 0), wins[side]) for side in ('1P', '2P')
+                }
+            if not self._worker_wins:
+                return data
+            total = {side: sum(w[side] for w in self._worker_wins.values()) for side in ('1P', '2P')}
+            return dict(data, session_wins=total)
+
     def accept_snapshot(self, data: dict[str, Any]) -> None:
         with self.lock:
             self.restarting = False
             if data != self.latest:
                 self.latest = data
                 self.last_update = time.time()
+                assist = getattr(self, 'assist', None)
+                if assist and data.get('display', {}).get('input_status') == 'ready':
+                    assist.last_publish = time.monotonic()
                 if feedback_site_url():
                     self.numeric_summary.observe(data)
 
@@ -192,14 +213,15 @@ class DistributionRuntime:
         probe = self.input_probe
         preview_stopped = self._preview_obs_stopped(
             display.get('input_status') == 'verifying' or display.get('calibration') == 'verifying')
-        if display.get('input_status') in ('obs_stopped', 'overlay_feedback'):
+        if display.get('input_status') in ('obs_stopped', 'overlay_feedback', 'frozen'):
             from .distribution_input import MESSAGES
-            reason = 'feedback' if display['input_status'] == 'overlay_feedback' else 'obs_stopped'
+            reason = 'feedback' if display['input_status'] == 'overlay_feedback' else display['input_status']
             probe = dict(probe, reason=reason, message=MESSAGES[reason])
         elif preview_stopped:
             from .distribution_input import MESSAGES
             probe = dict(probe, reason='obs_stopped', message=MESSAGES['obs_stopped'])
-        return dict(scanning=self.scanning or self.input_waiting, input=probe,
+        assist = getattr(self, 'assist', None)
+        return dict(**({'assist': assist.view} if assist and assist.view else {}), scanning=self.scanning or self.input_waiting, input=probe,
             restarting=self.restarting,
             onedrive=is_onedrive_root(self.root), warning=self.shortcut_warning, input_waiting=self.input_waiting,
             input_resolution=self.input_probe.get('input_resolution'), fps=self.input_probe.get('fps'),
@@ -288,6 +310,10 @@ class DistributionRuntime:
     def _heartbeat_environment(self) -> tuple[Path | None, dict[str, str]]:
         from src import production_config
         environment = self.preview_environment()
+        from .live_assist_signal import DIRECTORY_ENV
+        environment.pop(DIRECTORY_ENV, None)
+        if getattr(self, 'assist', None):
+            environment.update(self.assist.environment())
         environment.pop(watchdog.HEARTBEAT_ENV, None)
         if not production_config.DISTRIBUTION_CHILD_WATCHDOG:
             return None, environment
@@ -384,7 +410,7 @@ class DistributionRuntime:
                 if remaining is not None and remaining <= 0:
                     return
                 reason = self.input_probe.get('reason')
-                if self.autostart_waiting and reason not in ('feedback', 'wrong_size'):
+                if self.autostart_waiting and not getattr(self, 'assist', None) and reason not in ('feedback', 'wrong_size'):
                     self.input_probe.update(reason='waiting', message='OBS の仮想カメラが始まるのを待っています / Waiting for OBS Virtual Camera to start')
                 elif reason not in ('obs_stopped', 'feedback', 'wrong_size'):
                     self.input_probe['message'] = MESSAGES['waiting']
@@ -412,7 +438,7 @@ class DistributionRuntime:
             if child is getattr(self, 'stalled_child', None):
                 code = watchdog.WATCHDOG_EXIT_CODE
                 self.stalled_child = None
-            if code != 0 and self._schedule_restart(code):
+            if (code != 0 or getattr(self, 'assist', None)) and self._schedule_restart(code):
                 retry = True
             else:
                 retry = False

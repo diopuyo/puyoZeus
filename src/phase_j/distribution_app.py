@@ -97,6 +97,8 @@ def run_application(runtime: DistributionRuntime, options: argparse.Namespace) -
     signal.signal(signal.SIGINT, stop)
     from .distribution_tray import start_tray
     tray = start_tray(runtime, stop, window.open)
+    if getattr(runtime, 'assist', None):
+        threading.Thread(target=runtime.assist.run, daemon=True).start()
     worker = threading.Thread(target=serve_application, args=(server, window, runtime, deadline), daemon=True)
     worker.start()
     from .distribution_update import acknowledge_start, start_stage_cleanup

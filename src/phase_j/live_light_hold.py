@@ -4,6 +4,15 @@ from typing import Any
 import math
 
 
+def kept_result(result: Any) -> dict:
+    """旗 OFF では結果に触らず {} (今と同じ)。ON では返しの使う時点の列の材料だけを残す。"""
+    from .live_retr_use_cols import RESULT_KEY, enabled
+    if not enabled() or not isinstance(result, dict):
+        return {}
+    uses = result.get(RESULT_KEY)
+    return {} if uses is None else {RESULT_KEY: uses}
+
+
 def identity(row: dict) -> tuple:
     return tuple(None if side is None else (side['chain_id'], side['total'],
                  tuple(side.get('steps', ())), tuple(tuple(r) for r in side.get('final', ())))
@@ -16,7 +25,9 @@ def available(owner: Any, base: tuple, now: float, input_t: float, cutoff: float
     if source is not None:
         # 行時刻ごとの保持を複製するとき、使わない探索木まで複製しない。
         # 候補・重み・EX列は残し、元の計算結果には手を加えない。
-        owner._light_choices = [dict(row, result={}) for row in source.get('light_scenarios', [])]
+        # 返しの使う時点の列の材料 (小さい) だけは残す。旗 OFF では結果に無いので今と同じ {}
+        owner._light_choices = [dict(row, result=kept_result(row.get('result')))
+                                for row in source.get('light_scenarios', [])]
     choices = getattr(owner, '_light_choices', [])
     if not choices:
         owner._light_holds = {}

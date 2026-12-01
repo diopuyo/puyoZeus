@@ -10,6 +10,14 @@ from src.exchange_death_inputs import projected_pending, hidden_proof, death_inp
 from src.exchange_event_landing import ExchangeLandingProjection
 
 
+@pytest.fixture(autouse=True)
+def _proof_budget_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """この試験は予算なしの証明 (旗 OFF) の決まりを、代用の部品で確かめる。
+    2026-11-25 に PUYO_PROOF_BUDGET を既定 ON にしたので、ここでは明示の 0 で OFF に固定する
+    (ON の道筋と OFF との一致は tests/test_proof_budget.py が確かめる)。"""
+    monkeypatch.setenv('PUYO_PROOF_BUDGET', '0')
+
+
 def ledger_setup() -> tuple:
     """先行攻撃と打ち返しが相殺された履歴を用意する。"""
     ledger = PendingLedger()

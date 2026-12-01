@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from threading import Condition, Thread
 from time import monotonic
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -31,8 +31,10 @@ class LazyCrops(dict):
 class AsyncMatchEndPairDetector(MatchEndPairDetector):
     """実行中1件＋待機最新1件。保持と解除は認識スレッドだけが更新する。"""
 
-    def __init__(self, templates: dict[str, np.ndarray]) -> None:
+    def __init__(self, templates: dict[str, np.ndarray],
+                 clock: Callable[[], float] = monotonic) -> None:
         super().__init__(templates)
+        self._clock = clock
         self._condition = Condition()
         self._pending: tuple[int, float, dict[str, np.ndarray]] | None = None
         self._completed: tuple[float, PairDetectionResult] | None = None
@@ -88,13 +90,13 @@ class AsyncMatchEndPairDetector(MatchEndPairDetector):
                 self._condition.wait_for(lambda: self._closed or self._pending is not None)
                 if self._closed:
                     return
-                remaining = next_start - monotonic()
+                remaining = next_start - self._clock()
                 if remaining > 0:
                     self._condition.wait(timeout=remaining)
                     continue
                 generation, t_sec, crops = self._pending
                 self._pending = None
-                next_start = monotonic() + PAIR_SCAN_INTERVAL_SEC
+                next_start = self._clock() + PAIR_SCAN_INTERVAL_SEC
             if type(crops) is LazyCrops:
                 crops = {key: view.copy() for key, view in crops.items()}
             try:

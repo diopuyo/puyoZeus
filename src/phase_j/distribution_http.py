@@ -5,6 +5,7 @@ import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import socket
 import webbrowser
 from pathlib import Path
 import threading
@@ -16,6 +17,7 @@ from urllib.request import urlopen
 from .distribution_config import MAX_PORT_ATTEMPTS, camera_preview, devices, feedback_site_url
 from .distribution_runtime import DistributionRuntime
 from .distribution_logs import MAX_REPORTS
+from src.production_config import DISTRIBUTION_HTTP_BURST, DISTRIBUTION_IDLE_DISPLAY
 from .overlay_config import configured_html
 from .overlay_http import ASSETS, BINARY_ASSETS
 from .local_http import LocalHTTPHandler, LocalHTTPServer
@@ -55,6 +57,11 @@ class DistributionHandler(LocalHTTPHandler):
         host = f'127.0.0.1:{self.runtime.port}'
         return self.headers.get('Host') == host and self.headers.get('Origin', f'http://{host}') == f'http://{host}'
 
+    def appearance(self) -> dict[str, Any]:
+        settings = self.runtime.settings
+        return {'distribution_idle_default': DISTRIBUTION_IDLE_DISPLAY, **settings['overlay'],
+                'language': settings['language'], 'app_started_at': self.runtime.started_at}
+
     def do_GET(self) -> None:
         if not self.local_request():
             return self.json(dict(error='Local access only'), 403)
@@ -63,6 +70,11 @@ class DistributionHandler(LocalHTTPHandler):
             return self.settings_events()
         if path == '/api/input-preview.jpg':
             return self.input_preview()
+        assist = getattr(self.runtime, 'assist', None)
+        if assist and path == '/distribution_assist.js':
+            return self.respond((SOURCE / 'distribution_assist.js').read_bytes(), 'text/javascript; charset=utf-8')
+        if assist and path == '/api/input-health':
+            return self.json(assist.view)
         if path == '/api/state':
             return self.state()
         if path in ('/events', '/latest'):
@@ -86,10 +98,11 @@ class DistributionHandler(LocalHTTPHandler):
             filename, mime = EXTRA[path], 'text/javascript'
         else:
             return self.json(dict(error='Not found'), 404)
-        options = {**self.runtime.settings['overlay'], 'language': self.runtime.settings['language'],
-                   'os_language': self.runtime.os_language, 'app_started_at': self.runtime.started_at,
+        options = {**self.appearance(), 'os_language': self.runtime.os_language,
                    'distribution_mode': True}
         body = configured_html((SOURCE / filename).read_text(encoding='utf-8'), options)
+        if assist and path == '/':
+            body = body.replace(b'</html>', b'<script src="/distribution_assist.js"></script></html>')
         self.respond(body, mime + '; charset=utf-8')
 
     def state(self) -> None:
@@ -142,9 +155,7 @@ class DistributionHandler(LocalHTTPHandler):
         previous = ''
         try:
             while not self.runtime.finished.is_set():
-                options = {**self.runtime.settings['overlay'], 'language': self.runtime.settings['language'],
-                           'app_started_at': self.runtime.started_at}
-                current = json.dumps(options, ensure_ascii=False)
+                current = json.dumps(self.appearance(), ensure_ascii=False)
                 payload = f'event: appearance\ndata: {current}\n\n' if current != previous else ': keepalive\n\n'
                 self.wfile.write(payload.encode('utf-8'))
                 self.wfile.flush()
@@ -216,6 +227,9 @@ class DistributionHandler(LocalHTTPHandler):
         if path == '/api/settings':
             runtime.configure(data)
             return dict(saved=True, warning=runtime.shortcut_warning)
+        if path in ('/api/recover/video', '/api/recover/recognition') and getattr(runtime, 'assist', None):
+            runtime.assist.action(path.rsplit('/', 1)[1])
+            return dict(accepted=True)
         if path == '/api/start':
             runtime.configure({'completed': True})
             runtime.request_start()
@@ -290,7 +304,10 @@ class DistributionHandler(LocalHTTPHandler):
                 if line.startswith(b'event:'):
                     event = line[len(b'event:'):].strip()
                 if line.startswith(b'data: ') and event == b'analysis':
-                    self.runtime.accept_snapshot(json.loads(line[len(b'data: '):]))
+                    data = self.runtime.with_stream_wins(json.loads(line[len(b'data: '):]))
+                    self.runtime.accept_snapshot(data)
+                    if 'session_wins' in data:
+                        line = b'data: ' + json.dumps(data).encode() + b'\n'
                 if not line.strip():
                     event = b''
                 self.wfile.write(line)
@@ -303,6 +320,7 @@ class DistributionHandler(LocalHTTPHandler):
                 with urlopen(f'http://127.0.0.1:{runtime.inner_port}/latest', timeout=1) as response:
                     data = json.loads(response.read(MAX_BODY * 8))
                 if data:
+                    data = runtime.with_stream_wins(data)
                     runtime.accept_snapshot(data)
                     return data
             except (OSError, ValueError):
@@ -310,14 +328,22 @@ class DistributionHandler(LocalHTTPHandler):
         return dict(display=dict(input_status='checking', status='waiting'), evaluations={})
 
 
+class DistributionBurstServer(LocalHTTPServer):
+    """設定画面と見本が同時に読む資産の接続を OS の待ち行列に収める。"""
+
+    request_queue_size = socket.SOMAXCONN
+
+
 def make_server(runtime: DistributionRuntime, port: int) -> ThreadingHTTPServer:
     from .distribution_ports import inspect_conflict
     runtime.requested_port = port
     runtime.port_conflict = None
     handler = type('InstalledDistributionHandler', (DistributionHandler,), {'runtime': runtime})
+    burst = os.getenv('PUYO_DISTRIBUTION_HTTP_BURST', str(int(DISTRIBUTION_HTTP_BURST))) == '1'
+    server_type = DistributionBurstServer if burst else LocalHTTPServer
     for candidate in range(port, min(PORT_LIMIT, port + MAX_PORT_ATTEMPTS)):
         try:
-            server = LocalHTTPServer(('127.0.0.1', candidate), handler)
+            server = server_type(('127.0.0.1', candidate), handler)
         except OSError as error:
             if error.errno != errno.EADDRINUSE and getattr(error, 'winerror', None) not in WINDOWS_BIND_CONFLICTS:
                 raise

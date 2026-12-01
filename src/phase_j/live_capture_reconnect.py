@@ -51,7 +51,8 @@ def configure_output(active: bool, output: Path | None) -> None:
 
 def write_record(row: dict[str, Any]) -> None:
     """再接続の記録を 1 行追記する。保存の失敗で入力ループを止めない。"""
-    output = os.environ.get(OUTPUT_ENV)
+    from .live_assist_signal import DIRECTORY_ENV
+    output = os.environ.get(OUTPUT_ENV) or os.environ.get(DIRECTORY_ENV)
     if not output:
         return
     try:
@@ -93,12 +94,13 @@ class CaptureReconnector:
         wait = RECONNECT_AFTER_FAIL_SEC if opened else OPEN_RETRY_INTERVAL_SEC
         return now - anchor >= wait
 
-    def record_attempt(self, opened: bool, now: float) -> None:
+    def record_attempt(self, opened: bool, now: float, reason: str | None = None) -> None:
         """作り直しを実行した直後に呼ぶ (opened = 作り直した機器が開けたか)。"""
         self.attempts += 1
         self.last_attempt = now
         self._record(EVENT_ATTEMPT, now, f'[カメラ] 映像入力を作り直しました ({self.attempts} 回目、'
-                     f'{"開けました" if opened else "まだ開けません"})', opened=opened)
+                     f'{"開けました" if opened else "まだ開けません"})', opened=opened,
+                     **({"reason": reason} if reason else {}))
 
     def _close_episode(self, now: float) -> None:
         since, self.failing_since = self.failing_since, None

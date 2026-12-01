@@ -18,6 +18,9 @@ ANCHOR_MAX_MAE = 15.0
 def wrap_verifier(verifier: Any) -> Any:
     """機器ごとの入力所有者が一度だけ生成する。既定OFFは同一オブジェクト。"""
     enabled = os.environ.get('PUYO_LIVE_BORDER_GRACE', str(int(LIVE_BORDER_GRACE_DEFAULT))) == '1'
+    from . import live_hold_continuity
+    if live_hold_continuity.enabled() and hasattr(verifier, 'regions'):
+        return live_hold_continuity.HoldScreenVerifier(verifier, enabled)
     return BorderGraceVerifier(verifier) if enabled else verifier
 
 

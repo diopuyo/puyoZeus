@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from typing import Any
+import os
 
 from scripts.collect_boards_lean import _SideState, _drive_ojama_accounting_lean
 from src.board_state_machine import BoardState
@@ -17,12 +18,15 @@ from src.production_config import (B3_SCORE_MATMUL_DEFAULT, B3_WARNING_PARALLEL_
                                    B3_WARNING_ASYNC_DEFAULT)
 
 ZERO_CONFIRM = 2
+OPENING_PAIR_CELLS = 2
 CHAIN_FIELDS = ('trigger_sec', 'end_sec', 'chain_count', 'total_erased',
                 'total_score', 'mechanism', 'score_estimated')
 
 
 class ObservationCapture:
     """B2 Pilotの境界・式・イベント契約を保ち、認識本体は再実行しない。"""
+
+    live_boundary = False
 
     def __init__(self, enable_score_matmul: bool = B3_SCORE_MATMUL_DEFAULT,
                  enable_warning_parallel: bool = B3_WARNING_PARALLEL_DEFAULT,
@@ -59,9 +63,17 @@ class ObservationCapture:
         self.previous = (BoardState.MENU, BoardState.MENU)
         self.accum = {s: FormulaStepAccumulator() for s in ('1P', '2P')}
         self.prev_count = {s: None for s in ('1P', '2P')}   # 依頼 §4: 置き (tsumo_count の増え) を式の読みに渡す
-        self.observer = RecordObserver()
+        self.observer = RecordObserver(
+            enable_fire_association=os.environ.get('PUYO_RECORD_FIRE_ASSOCIATION', '0') == '1')
+        if os.environ.get('PUYO_PREFIRE_STAGE_SELECT', '0') == '1':
+            from src.record_prefire_selection import PrefireSelection
+            self.observer.prefire_selector = PrefireSelection(
+                temporal=os.environ.get('PUYO_PREFIRE_TEMPORAL', '0') == '1',
+                fall=os.environ.get('PUYO_PREFIRE_FALL_GUARD', '0') == '1')
         self.zero_run, self.game = 0, 0
         self.zero_latched = self.seen_positive = False
+        self.end_pending = self.end_was_locked = False
+        self.opening_run = 0
         self._warning_async = None
         if enable_warning_async and self.warning is not None:
             from src.async_ojama_warning import AsyncWarning
@@ -84,12 +96,58 @@ class ObservationCapture:
         values = (scores.score_1p, scores.score_2p)
         self.zero_run = self.zero_run + 1 if values == (0, 0) else 0
         if self.seen_positive and self.zero_run >= ZERO_CONFIRM and not self.zero_latched:
-            self.game += 1
-            self.zero_latched, self.seen_positive = True, False
-            for accum in self.accum.values():
-                accum.reset()
+            self.advance_game()
         if any(v is not None and v > 0 for v in values):
             self.seen_positive, self.zero_latched = True, False
+
+    def advance_game(self) -> None:
+        self.game += 1
+        self.zero_latched, self.seen_positive = True, False
+        self.end_pending = False
+        self.opening_run = 0
+        for accum in self.accum.values():
+            accum.reset()
+
+    def _opening_image(self, result: Any, scores: Any, image: Any) -> bool:
+        values = (scores.score_1p, scores.score_2p)
+        fresh_zero = (self.game == 0 and not self.seen_positive and not self.zero_latched
+                      and not result.match_end_locked and values == (0, 0))
+        if not (fresh_zero or self.end_pending or (self.seen_positive and not self.zero_latched)):
+            return False
+        from src.b3_score_ledger import DROP_ONLY_MAX_DELTA
+        if any(v is not None and not 0 <= v <= DROP_ONLY_MAX_DELTA for v in values):
+            return False
+        if any(side.cnn_board.count_puyos() > OPENING_PAIR_CELLS for side in (result.p1, result.p2)):
+            return False
+        if fresh_zero:
+            return True
+        if self.end_pending and result.is_match_active and not result.match_end_locked:
+            return True
+        if None not in values or any(v not in (None, 0) for v in values):
+            return False
+        # 試合開始側の較正がまだ動かない終了ロック中にも、入口で確定した枠で空盤の0点を確認できる。
+        for side, value in zip(('1P', '2P'), values):
+            if value is None:
+                offset = self.live_entry_offsets.get(side)
+                if offset is None or self.ocr.read_side_detail_at_offset(image, side, *offset)[0] != 0:
+                    return False
+        return True
+
+    def observe_live_boundary(self, result: Any, scores: Any, image: Any = None) -> None:
+        locked = result.match_end_locked
+        if locked and not self.end_was_locked:
+            self.end_pending = True
+        self.end_was_locked = locked
+        opening = self._opening_image(result, scores, image)
+        self.opening_run = self.opening_run + 1 if opening else 0
+        if self.opening_run >= ZERO_CONFIRM:
+            self.advance_game()
+        elif self.end_pending and not self.zero_latched:
+            self.seen_positive = True
+        if (result.is_match_active and not self.seen_positive and not self.zero_latched
+                and scores.score_1p is None and scores.score_2p is None
+                and any(side.cnn_board.count_puyos() for side in (result.p1, result.p2))):
+            self.seen_positive = True
 
     def side(self, side: Any, frame: Any, t: float, snap: Any,
              scores: Any, count: int) -> dict:
@@ -124,6 +182,8 @@ class ObservationCapture:
     def update(self, result: Any, image: Any, fi: int, t: float,
                counts: tuple[int, int], scores: Any = None) -> tuple[dict, tuple[dict, ...]]:
         scores = measure('b3_score', self.ocr.read, image) if scores is None else scores
+        if self.live_boundary:
+            self.observe_live_boundary(result, scores, image)
         self.boundary(scores)
         snap = measure('b3_ledger', _drive_ojama_accounting_lean, self.account, *self.states, *self.previous,
                                            result.p1, result.p2, *counts, t)
@@ -137,12 +197,17 @@ class ObservationCapture:
                  for s, count in zip((result.p1, result.p2), counts)]
         from src.light_consumption import annotate_sides
         sides = annotate_sides(self, sides, (result.p1.next_pair, result.p2.next_pair), t, self.game)
+        if self.observer.enable_fire_association:
+            from src.record_fire_association import detach_inactive_origins
+            sides = detach_inactive_origins(self, sides)
         for side, warning in zip(sides, warnings):
             side['icon'] = (None if warning is None else
                            dict(asdict(warning), quality='detector_estimate_no_confidence_api'))
         row = dict(kind='frame', frame=fi, t_sec=t, available_at_sec=t, game_idx=self.game,
                    match_active=result.is_match_active, match_end_locked=result.match_end_locked,
                    sides=sides, ledger=asdict(snap))
+        if self.live_boundary and self.zero_latched and (scores.score_1p, scores.score_2p) == (0, 0):
+            row['live_opening_zero'] = True
         if metadata is not None:
             row['warning_async'] = metadata
         return row, tuple(measure('b3_observer', self.observer.update, row))

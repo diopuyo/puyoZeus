@@ -27,6 +27,31 @@
 """
 from __future__ import annotations
 
+# 2026-11-28 試作。11/27 の39分の映像停止を知らせ、限定回数で復旧する。採用未定。
+DISTRIBUTION_INPUT_ASSIST = False
+
+# 2026-11-28 user 決定。11/27 の映像静止を知らせ、入力を開き直し、状態の変化を記録する。
+DISTRIBUTION_LIVE_FROZEN_DISPLAY = True
+DISTRIBUTION_LIVE_FROZEN_RECONNECT = True
+DISTRIBUTION_LIVE_INPUT_STATE_LOG = True
+# 採用日 2026-11-29。user 了承 (11-29 01:0x「両方 OK」への返事)。設定画面と見本の同時読み込みの接続拒否を防ぐ。
+# 負荷ありの見本読み込みで接続拒否 7/24 回 → 0/40 回。backlog_probe の同時接続は 8/12 → 12/12。
+DISTRIBUTION_HTTP_BURST = True
+# 2026-11-28 user 決定。試合の間の表示を配布の既定にし、この配信の勝ち数も表示する。
+DISTRIBUTION_IDLE_DISPLAY = True
+DISTRIBUTION_LIVE_SESSION_WINS = True
+
+# 2026-11-28 採用。user 決定「得点枠の合わせは実機の OBS で確かめて問題が無ければ ON」。
+# RESULT4: 3旗ONで2P生成は原画56/56段に一致。引き継ぎ単独では普通31の取得が
+# 105/115区間から95/115区間に減ったため、配布の3つの既定値は一緒に切り替える。
+# RESULT5: 普通2本でカメラに出た得点の未取得は全OFF 0/1,317変化、3旗ON 0/1,266変化。
+# 取得遅れの中央値・p90は8/8項目で33 ms以内。カメラに出なかった途中の数字は母数から除く。
+# RESULT6: 普通29・31の処理時間差は中央値 −0.09・−0.68 ms、p90 −3.47・−6.24 ms。
+# 普通29の発光時に各反復1回、別スレッドで約43 ms探索したが、2P枠は両回とも(0,0)を維持。
+DISTRIBUTION_LIVE_ENTRY_SCORE_ALIGNMENT = True
+DISTRIBUTION_MATCH_SCORE_ALIGNMENT = DISTRIBUTION_LIVE_ENTRY_SCORE_ALIGNMENT
+DISTRIBUTION_LIVE_HOLD_CONTINUITY = DISTRIBUTION_LIVE_ENTRY_SCORE_ALIGNMENT
+
 # 2026-10-24: 94試合の録画調査で保留中の供給欠落14件と文字外背景の不一致1件。
 # 実機での採用検証前のため、いずれも試作・既定OFF。
 LIVE_MATCH_END_FEED_ON_HOLD_DEFAULT = False
@@ -44,10 +69,34 @@ LIVE_VERIFY_SOFT_HOLD_DEFAULT = False
 # 2026-11-02: W64 の入口で1秒刻みの枠不合格が続くため、入口だけ0.25秒で再試行。
 # PC1 の live_w64_entry_verify_20261102/PROMPT 13:3x追補。実機での採用前につき既定OFF。
 LIVE_VERIFY_ENTRY_FAST_RETRY_DEFAULT = False
+LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT = False
 # 2026-11-17: 見える手と未知の手の返しを分ける観測列。未採用、模型の比較用に既定OFF。
 RETR_VISIBLE_DEFAULT = False
 # 2026-11-17: 確定済み予告を返しの探索へ反映。採用前の比較用につき既定OFF。
 RETR_LANDING_DEFAULT = False
+# 2026-11-21 PC1 Claude: 返しの見積もりを使う時点へ時刻だけずらした 12 列 (retR_*_use_p1/p2、
+# live_retr_use_cols)。11/20 の配信の試験の「返しの見積もりが甘い」の主因 = 古い h のまま使う時間差
+# (stream_eval_20261120)。60 本の CV は share/results_pc2/retr_usetime_cv_20261121。この列を学習した
+# モデルと組で使う。採用前につき既定OFF。
+RETR_USE_COLS_DEFAULT = False
+# 2026-11-21 PC1 Claude: 最大打ち返しの全同点盤面の死亡証明 (exchange_death_inputs.hidden_proof) を、
+# 1 要求の決まった予算 (近未来探索 50 回・ノード 5000、時間は使わない) の分だけ進め、続きは場面ごとに覚えて
+# 次の要求で進める (済むまでは死亡と言わない。src/exchange_proof_budget.py、旗 PUYO_PROOF_BUDGET)。
+# 根拠: 11/20 の配信の第 21 試合 (2P がおじゃま約 310 個) で同点盤面 268 個が全部死亡、1 要求に近未来探索
+# 2166〜7089 回・10〜39 秒かかり、配信本番で 1 コマ 9.1 秒止まった。予算の値の根拠は exchange_proof_budget の
+# 冒頭。2026-11-25 user 決定 (「Onにして」、PC1 Claude が利点 = 第 21 試合の最悪の要求 64.4 → 0.97 秒・
+# 引き換え = 返しても窒息の表示が約 4 秒遅れる場面がある、を説明した後) で既定 ON (次の版から)。
+# 2026-11-26 追記: 11/21 の監査 (死亡 425 件) では 遅れ 77 (0〜2.67 秒)・最後まで出ない 55 (場面の鍵が変わるたびに
+# 証明が振り出しに戻るため)。この説明の抜けを 11/25 に user に伝えた上で、11/26 user「Onで良い」で ON を確定。
+# 遅れを減らす引き継ぎは別の旗 (既定 OFF、bf149ed2 の取り込み、遅れ 43→0・出ない 36→36)。
+PROOF_BUDGET_DEFAULT = True
+# 2026-11-25 PC1 Claude: 2 本目の発火から、その発火の組を知った EX の結果が届くまで、表示の勝率を前の値のまま
+# 保つ (src/phase_j/live_ex_arrival_hold.py、旗 PUYO_LIVE_EX_ARRIVAL_HOLD、待ちの上限 1.5 秒)。表示だけで、
+# モデルの入力・学習の行づくりは変えない (学び直し不要)。根拠: 11/20 の配信の全区間の再生 (次の版の候補) で、
+# 両者連鎖中の 5pt 以上の動き 56 件のうち 28 件・396pt が「2 本目の発火のコマで EX の列が全部欠測 → 約 0.5 秒後
+# (最大 1.0 秒) に到着」の形。記録に当てた見積もりで、入りの動き 53 件 (849pt) → 0 件
+# (<work>/claude_jobs/chain_swing_20261125/RESULT.md の案 1)。採用前につき既定OFF。
+LIVE_EX_ARRIVAL_HOLD_DEFAULT = False
 
 # 2026-11-02 PC1 chain_continuity_fix: 発火盤の裏付けと式による継続を検証する。採用前につき既定OFF。
 LIVE_CHAIN_FORECAST_RECHECK_DEFAULT = False
@@ -116,6 +165,14 @@ DISTRIBUTION_RETR_OWN_CHAIN_LEN = True
 DISTRIBUTION_RETR_REFIRE_DEADLINE = True
 
 DISTRIBUTION_SITE_FEEDBACK = True
+
+# 2026-11-25 user 決定。次版は学習用の読み直しと同じ認識の旗を使う。
+# BACKOFF を加えた 4 旗は 4 論理 CPU の 26 区間で時間門を通過した (digit_warmup_speed_20261125)。
+# 2026-11-30 仮版の組 E。26 区間の正解 219 件中 210 件で連鎖数が一致。
+DISTRIBUTION_CHAIN_CONTINUITY = True
+DISTRIBUTION_SPAWN_SLIDE_CLEAR = True
+DISTRIBUTION_SCORE_ROI_DIGIT_WARMUP = False
+DISTRIBUTION_DIGIT_WARMUP_BACKOFF = False
 
 # 2026-11-02: 専用の設定窓。PC1の採否決定前につき既定OFF（app_window_20261102）。
 DISTRIBUTION_APP_WINDOW = True  # 2026-11-03 user 承認 (11-02 PC1 案、常駐窓の注文)。0.6.0 で配布。
@@ -1986,6 +2043,14 @@ LIVE_VERIFY_ASYNC_DEFAULT = False
 ALLOW_SECOND_INSTANCE_DEFAULT = False
 # カメラの再接続。入力経路を変えるため試作・既定 OFF。実機 (OBS 仮想カメラの再起動) での検証前。
 LIVE_CAPTURE_RECONNECT_DEFAULT = False
+# 2026-11-27 試作。配信の合間の39分間の静止を表示・再接続・事後確認する。採用判断まで既定OFF。
+LIVE_FROZEN_DISPLAY_DEFAULT = False
+LIVE_FROZEN_RECONNECT_DEFAULT = False
+LIVE_INPUT_STATE_LOG_DEFAULT = False
+# 2026-11-28 PC1 Claude: 試合の間の表示 (idle_display) が使う「この配信の勝ち数」を公開に載せる。
+# 旗なしで常に載せていたため OFF の公開が元と一致しなかった (test_off_snapshot_matches_stateless_original_exactly)。
+# 低水準の既定は OFF。配布での ON は user の 11/28 の了承 (試合の間の表示を最初から ON) と実機の確かめの後。
+LIVE_SESSION_WINS_DEFAULT = False
 # B3 作業 process が Ctrl+C を無視し、親の終了の合図だけで止まる。停止経路を変えるため試作・既定 OFF。
 # 根拠: 手で止めた 18 件の b3_async_status.json が全て finished=null (作業 process が KeyboardInterrupt で
 # done を返さず死ぬ。smoke_NEW の b3_updates.jsonl に {"fatal": "KeyboardInterrupt: "})。
@@ -2076,6 +2141,13 @@ RELEASE_LIVE_OBS_FLAGS: tuple[str, ...] = (
 )
 # 同じ11/2判断によりOBS台本の環境を配布入口にも適用する。利用者の環境を優先。
 RELEASE_LIVE_ENV_DEFAULTS: dict[str, str] = {
+    'PUYO_LIVE_FROZEN_DISPLAY': str(int(DISTRIBUTION_LIVE_FROZEN_DISPLAY)),
+    'PUYO_LIVE_FROZEN_RECONNECT': str(int(DISTRIBUTION_LIVE_FROZEN_RECONNECT)),
+    'PUYO_LIVE_INPUT_STATE_LOG': str(int(DISTRIBUTION_LIVE_INPUT_STATE_LOG)),
+    'PUYO_LIVE_SESSION_WINS': str(int(DISTRIBUTION_LIVE_SESSION_WINS)),
+    'PUYO_LIVE_ENTRY_SCORE_ALIGNMENT': str(int(DISTRIBUTION_LIVE_ENTRY_SCORE_ALIGNMENT)),
+    'PUYO_MATCH_SCORE_ALIGNMENT': str(int(DISTRIBUTION_MATCH_SCORE_ALIGNMENT)),
+    'PUYO_LIVE_HOLD_CONTINUITY': str(int(DISTRIBUTION_LIVE_HOLD_CONTINUITY)),
     'PUYO_LIGHT_ROBUST_CELLS': str(int(DISTRIBUTION_LIGHT_ROBUST_CELLS)),
     'PUYO_W68_INFERENCE_PENDING': str(int(DISTRIBUTION_W68_INFERENCE_PENDING)),
     'PUYO_IMAGE_FREE_ALL': str(int(DISTRIBUTION_IMAGE_FREE_ALL)),
@@ -2102,6 +2174,15 @@ RELEASE_LIVE_ENV_DEFAULTS: dict[str, str] = {
     # 送り済み・相殺済みを二重に数える不具合の直し。根拠は codex_jobs/quality_exchange_064_20261109
     # (場面4 の逆向きを解消、3 本で台帳の再開始 6→2・ちらつき 20→12、公開試験 1,829 件で新しい失敗 0)。
     'PUYO_EX_CHAIN_IDENTITY': '1',
+    # 2026-11-30: 腕 U の学習時と同じ 12 列を生成する (DECISIONS 11-21)。
+    'PUYO_RETR_USE_COLS': '1',
+    'PUYO_MATCH_FORMULA_ALIGNMENT': '1',
+    'PUYO_LIVE_SINGLE_SCORE_WITH_BOARDS': '1',
+    'PUYO_LIVE_RESULT_ANIMATION_HOLD': '1',
+    'PUYO_CHAIN_CONTINUITY': str(int(DISTRIBUTION_CHAIN_CONTINUITY)),
+    'PUYO_SPAWN_SLIDE_CLEAR': str(int(DISTRIBUTION_SPAWN_SLIDE_CLEAR)),
+    'PUYO_SCORE_ROI_DIGIT_WARMUP': str(int(DISTRIBUTION_SCORE_ROI_DIGIT_WARMUP)),
+    'PUYO_DIGIT_WARMUP_BACKOFF': str(int(DISTRIBUTION_DIGIT_WARMUP_BACKOFF)),
 }
 # OBS Virtual Cameraのみ24w2と同じ色行列補正。他機器の既定offは維持する。
 RELEASE_OBS_DEVICE_NAME = 'OBS Virtual Camera'
@@ -2129,6 +2210,9 @@ RELEASE_LIVE_MODEL_PATHS: dict[str, str] = {
     'b3_timing_table': 'models/b3/timing_table.json',
     'live_24h_model': 'models/b3_ex_L200H_retR/ensemble.json',
 }
+
+# 2026-11-27: 試合開始時の得点8桁で枠を選ぶ配信試験。採用前のため既定OFF。
+MATCH_SCORE_ALIGNMENT_DEFAULT = False
 
 # 2026-11-06: 0.6.2で1/22回の生存中停止。原因未確定のため候補の見張りは既定OFF。
 DISTRIBUTION_CHILD_WATCHDOG = False

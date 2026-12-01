@@ -59,6 +59,12 @@ def test_reference_is_the_exact_24w2_input() -> None:
     assert len(RELEASE_LIVE_A_FLAGS) == 19
     assert len(RELEASE_LIVE_B_FLAGS) == 14
     assert len(RELEASE_LIVE_OBS_FLAGS) == 19
+    for key in ('PUYO_CHAIN_CONTINUITY', 'PUYO_SPAWN_SLIDE_CLEAR',
+                'PUYO_MATCH_FORMULA_ALIGNMENT', 'PUYO_LIVE_SINGLE_SCORE_WITH_BOARDS',
+                'PUYO_LIVE_RESULT_ANIMATION_HOLD'):
+        assert RELEASE_LIVE_ENV_DEFAULTS[key] == '1'
+    for key in ('PUYO_SCORE_ROI_DIGIT_WARMUP', 'PUYO_DIGIT_WARMUP_BACKOFF'):
+        assert RELEASE_LIVE_ENV_DEFAULTS[key] == '0'
 
 
 @pytest.mark.parametrize('key', ADOPTED_FLAGS)
@@ -117,16 +123,19 @@ def test_known_24w2_differences_are_exhaustive(root: Path) -> None:
     expected = asdict(launcher.load_user_config(obs_path))
     differences = {key: {'obs': expected[key], 'release': value}
                    for key, value in actual.items() if value != expected[key]}
-    assert len(actual) == 110 and len(differences) == 5
+    # 2026-11-28 user 決定で映像の静止の 3 項目 (表示・開き直し・記録) が設定に加わり 110 → 113。
+    assert len(actual) == 113 and len(differences) == 5
     assert actual['live_verify_entry_fast_retry'] is expected['live_verify_entry_fast_retry'] is True
-    for key in ('live_chain_forecast_recheck', 'live_chain_end_formula'):
+    for key in ('live_chain_forecast_recheck', 'live_chain_end_formula',
+                'live_frozen_display', 'live_frozen_reconnect', 'live_input_state_log'):
         assert actual[key] is expected[key] is True
     assert set(differences) == USER_KEYS | DIAGNOSTIC_KEYS
     # 生JSONでは省電力が未指定。配布入口を通す前の差も隠さず固定する。
     raw = asdict(launcher.parse_user_config(obs_config(root), root))
     assert {key for key in actual if actual[key] != raw[key]} == (
         USER_KEYS | DIAGNOSTIC_KEYS | {'live_disable_power_throttling',
-        'live_verify_entry_fast_retry', 'live_chain_forecast_recheck', 'live_chain_end_formula'})
+        'live_verify_entry_fast_retry', 'live_chain_forecast_recheck', 'live_chain_end_formula',
+        'live_frozen_display', 'live_frozen_reconnect', 'live_input_state_log'})
     assert not raw['live_disable_power_throttling']
     assert actual['live_disable_power_throttling'] is True
     recorded = json.loads((FIXTURES / 'release_known_differences.json').read_text(encoding='utf-8'))

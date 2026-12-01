@@ -37,6 +37,9 @@ class Live24h:
         if self.midgame_board_layer.model is not None and self.temperature is None:
             raise ValueError('中盤補正には24層温度較正を有効にしてください')
         self.clock, self.worker = clock, None
+        from .live_ex_arrival_hold import create as create_arrival_hold
+        self.arrival_hold = create_arrival_hold(self.ama)
+        self.media_t: float | None = None
         self.model = model
         self.ex_columns = LEARNING_COLUMNS
         from ._live_ex_frozen.src.dl1k_retr import VISIBLE_COLUMNS, visible_enabled
@@ -58,6 +61,11 @@ class Live24h:
                 if self.fill_frac_columns:
                     columns.update(XC_COLUMNS)
                 self.ex_columns += tuple(c for c in (*RETR_COLUMNS, *SECOND_COLUMNS, *XC_COLUMNS) if c in columns)
+                from .live_retr_use_cols import USE_COLUMNS, enabled as use_cols_enabled
+                use_columns = tuple(c for c in USE_COLUMNS if c in columns)
+                if use_columns and not use_cols_enabled():
+                    raise ValueError('このモデルには返しの使う時点の列 (PUYO_RETR_USE_COLS=1) が必要です')
+                self.ex_columns += use_columns
                 if visible_enabled():
                     self.ex_columns += VISIBLE_COLUMNS
                 settings = settings if settings is not None else ex_settings()
@@ -76,7 +84,10 @@ class Live24h:
                 self.counter_fire_shift.reset()
             if getattr(self, 'midgame_board_layer', None) is not None:
                 self.midgame_board_layer.reset()
+            if getattr(self, 'arrival_hold', None) is not None:
+                self.arrival_hold.reset()
         self.epoch, self.game = epoch, frame['game_idx']
+        self.media_t = frame.get('t_sec')
         if getattr(self, 'midgame_board_layer', None) is not None:
             self.midgame_board_layer.observe(frame)
         if self.worker is not None:
@@ -186,6 +197,11 @@ class Live24h:
             probability = self.counter_fire_shift.apply(
                 probability, result['t_sec'], dict(result['row'], **values))
         probability = apply_midgame(self, probability, result, values)
+        # 表示だけの保ち (既定 OFF)。記録の raw_probability と入力の列は推論のまま。
+        from .live_ex_arrival_hold import project_prediction
+        from .live_ex_xc_same_time import ex_signature as used_signature
+        shown, hold_audit = project_prediction(
+            self, result, used_signature(signature) is not None, probability)
         self.signature = signature
         self.revision += 1
         self.last = dict(model_source='C2+EX', missing_reason=reason,
@@ -194,9 +210,9 @@ class Live24h:
             self.last['light_posterior'] = self.light_audit
         self.write(dict(kind='prediction', frame=result['frame'], t_sec=result['t_sec'],
                         raw_probability=probability, learning=values,
-                        **self.selection_audit, **self.last))
+                        **self.selection_audit, **self.last, **hold_audit))
         self.flush_events()
-        return probability
+        return shown
 
     def select_xc_missing(self, values: dict) -> dict:
         from .live_ex_xc_same_time import select_xc
@@ -207,6 +223,8 @@ class Live24h:
         result = self.base_result
         if not self.ama or result is None or result['epoch'] != self.epoch or display.failed:
             return
+        from .live_ex_arrival_hold import release_expired
+        release_expired(self, display)
         _, current, _ = self.selection(result)
         if current == self.signature:
             return
@@ -221,6 +239,8 @@ class Live24h:
         row['b3_model_label'] = '撃ち合い+B3' if self.ama else '実戦勝率: B3 (C2)'
         if 'judgment_id' in row:
             row['judgment_id'] = (*row['judgment_id'], self.revision)
+        from .live_ex_arrival_hold import mark as mark_arrival_hold
+        mark_arrival_hold(self, row)
 
     def record_config(self, value: dict) -> None:
         """実際に推論するモデルと、特徴だけを作る旧モデルを記録で区別する。"""

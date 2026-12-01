@@ -139,7 +139,7 @@ const PUYO_TRANSLATIONS={
     '自動送信はしません。保存済みの未送信ログも含みます。':'Nothing is sent automatically. Previously saved unsent reports are included.',
     '確認して送信':'Confirm and send','キャンセル':'Cancel','送信しました':'Sent',
     '送信できませんでした。手元に保存しました。次回確認して再送できます。':'Could not send. Saved locally for your next manual review and retry.',
-    '画面調整中':'Calibrating','試合待ち':'Waiting for a match','入力確認中':'Checking input','判定エラー':'Evaluation error','判定待ち':'Waiting for evaluation','判定中':'Evaluating',
+    '画面調整中':'Calibrating','試合待ち':'Waiting for a match','映像が止まっています（ゲーム機・キャプチャの画面を確認してください）':'Video is frozen. Check the console or capture screen.','入力確認中':'Checking input','判定エラー':'Evaluation error','判定待ち':'Waiting for evaluation','判定中':'Evaluating',
     '対戦中':'Playing','試合結果':'Match result','決着を確認':'Result confirmed','決着':'Result','更新待ち':'Waiting for update','接続待ち':'Waiting for connection',
     '勝率は未取得':'Win probability unavailable','1Pの勝率':'1P win probability','勝率':'Win probability','データ待ち':'Waiting for data','試合全体':'Full match','直近30秒':'Last 30 seconds',
     '連鎖後の予想':'Post-chain prediction','予想込み':'Includes prediction','受信開始から':'Since connection','受信開始':'Connected at',
@@ -158,7 +158,7 @@ Object.assign(PUYO_TRANSLATIONS,{
     'アプリが見ている映像':'What the app sees','入力を切り替える':'Switch input',
     '自動で選ぶ':'Choose automatically','映像を確認':'Check video','まだ映像がありません':'No video yet',
     'ゼウスくんの細かな設定':'More mascot settings','変更は自動で保存され、OBS に反映されます。':'Changes are saved automatically and applied to OBS.',
-    '試合待ち':'Waiting for a match','解析中':'Analyzing','要対応':'Needs attention','見本にゲーム画像を重ねる':'Add a game image to the sample'
+    'アイドル中の表示':'Show between matches','次の試合を待っています':'Waiting for the next match','前の試合':'Previous match','勝敗未確定':'Result unconfirmed','この配信の勝ち数':'Stream wins','1P 勝利':'1P wins','2P 勝利':'2P wins','試合待ち':'Waiting for a match','解析中':'Analyzing','要対応':'Needs attention','見本にゲーム画像を重ねる':'Add a game image to the sample'
   });
 window.PuyoI18n=(()=>{
   const dictionary=PUYO_TRANSLATIONS;

@@ -98,6 +98,7 @@ def test_no_screen_cannot_complete_cached_profile(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('phase,message', [('verifying', '入力確認中'),
+    ('frozen', '映像が止まっています（ゲーム機・キャプチャの画面を確認してください）'),
     ('no_puyo_screen', '試合待ち'), ('calibrating', '色を較正中 42%')])
 def test_warmup_removes_all_old_probabilities(phase: str, message: str) -> None:
     data = dict(row(), input_calibration=dict(phase=phase, progress=42),

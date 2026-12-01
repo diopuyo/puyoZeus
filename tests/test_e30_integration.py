@@ -16,6 +16,14 @@ from scripts.audit_e30_predictions import CandidateTrace
 from tests.test_e30_prefire_candidates import option
 
 
+@pytest.fixture(autouse=True)
+def _proof_budget_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """この試験は予算なしの証明 (旗 OFF) の決まりを、代用の部品で確かめる。
+    2026-11-25 に PUYO_PROOF_BUDGET を既定 ON にしたので、ここでは明示の 0 で OFF に固定する
+    (ON の道筋と OFF との一致は tests/test_proof_budget.py が確かめる)。"""
+    monkeypatch.setenv('PUYO_PROOF_BUDGET', '0')
+
+
 def prepare(options: list | None = None) -> tuple:
     """任意の候補を持つ予測器を作り、元予測と監査の境界を確認する。"""
     engine = PrefireCandidates(ChainSimulator())

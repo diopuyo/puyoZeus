@@ -216,3 +216,19 @@ def test_unknown_layout_falls_back_and_has_no_page_errors(browser: Browser) -> N
     assert page.locator('#state').inner_text() == '入力確認中'
     assert not errors
     page.close()
+
+
+@pytest.mark.parametrize('theme', ['pop', 'pop-cream'])
+@pytest.mark.parametrize('language', ['ja', 'en'])
+def test_frozen_notice_visible_until_recovery(page: Page, theme: str, language: str) -> None:
+    page.goto((ROOT / 'src/phase_j/overlay.html').as_uri() +
+              f'?preview=sample&layout=card&theme={theme}&language={language}')
+    data = snapshot()
+    data['display']['input_status'] = 'frozen'
+    page.evaluate('renderSnapshot', data)
+    message = ('映像が止まっています（ゲーム機・キャプチャの画面を確認してください）' if language == 'ja'
+               else 'Video is frozen. Check the console or capture screen.')
+    page.wait_for_function("text => document.querySelector('#state').textContent === text", arg=message)
+    assert page.locator('#state').is_visible()
+    page.evaluate('renderSnapshot', snapshot())
+    assert not page.locator('#state').is_visible()

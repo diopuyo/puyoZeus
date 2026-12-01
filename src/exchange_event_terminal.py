@@ -9,6 +9,11 @@ import numpy as np
 from src.match_end_detector import DEFAULT_NCC_THRESHOLD, SEARCH_P1, SEARCH_P2
 
 CONFIRM_FRAMES = 2
+# W74 (2026-11-24): ばたんきゅーが続いた秒数も確定の条件にする旗 (既定 0 = 今のまま 2 コマ続けば確定)。
+# 背景に頼らないよう学び直した判定器は、学習に無いステージで連鎖のカットインに 2〜3 コマ (0.1 秒) だけ
+# 反応することがある。本物のばたんきゅーは 2 秒以上出続ける。0.2 で、遅れは 0.1 秒 → 0.2〜0.3 秒。
+CONFIRM_SEC_ENV = "PUYO_TERMINAL_CONFIRM_SEC"
+TIME_EPS = 1e-6
 SIDES = ("1P", "2P")
 TEMPLATE = Path("models/ui_templates/match_end_batan.png")
 FAST_ENV = "PUYO_FAST_TERMINAL"
@@ -20,6 +25,14 @@ PREFILTER_FLOOR = 0.40
 # 予備判定を通った後の全解像度照合は、粗いピーク位置の近傍だけを先に見る。近傍で閾値以上なら
 # 全域の最大値も閾値以上なので決定は同一。未満の時だけ従来どおり全域を照合する。
 LOCAL_MARGIN_PX = 3 * round(1 / PREFILTER_SCALE)
+
+
+def confirm_sec() -> float:
+    """確定に要る、ばたんきゅーが続いた秒数 (旗 PUYO_TERMINAL_CONFIRM_SEC、読めない・負なら 0)。"""
+    try:
+        return max(0.0, float(os.environ.get(CONFIRM_SEC_ENV, "0")))
+    except ValueError:
+        return 0.0
 
 
 def confirmed_winner_probability(dead_sides: set[str]) -> float | None:
@@ -43,6 +56,8 @@ class ObservedDeathDetector:
         self.fast = os.environ.get(FAST_ENV) == "1" if fast is None else fast
         self.small_template = _shrink(self.template) if self.fast and not self.image_free else None
         self.streak = [0, 0]
+        self.confirm_sec = confirm_sec()
+        self.since: list[float | None] = [None, None]   # 今の続きの最初のコマの時刻 (旗 ON の時だけ使う)
         self.scores = [0., 0.]
         self.full_matches = [0, 0]  # 高速経路で全解像度照合まで進んだ回数 (計装)
         self.local_hits = [0, 0]    # うち近傍照合だけで閾値以上と確定した回数 (計装)
@@ -69,18 +84,27 @@ class ObservedDeathDetector:
                 return local   # 全域の最大値はこれ以上。scores は下界になる
         return _peak(roi, self.template)
 
-    def update(self, frame: np.ndarray) -> tuple[str, ...]:
-        """検出閾値は既存値のまま、勝敗ラベルや未来フレームを参照しない。"""
+    def update(self, frame: np.ndarray, stamp: float | None = None) -> tuple[str, ...]:
+        """検出閾値は既存値のまま、勝敗ラベルや未来フレームを参照しない。stamp はコマの時刻 (秒、旗 ON の時に使う)。"""
         gray = None if self.fast else cv2.cvtColor(full_image(frame), cv2.COLOR_BGR2GRAY)
         confirmed = []
         self.frames += 1
         for idx in range(len(SIDES)):
             score = self._score(frame, gray, idx)
             self.scores[idx] = score
-            self.streak[idx] = self.streak[idx]+1 if score >= DEFAULT_NCC_THRESHOLD else 0
-            if self.streak[idx] >= CONFIRM_FRAMES:
+            hit = score >= DEFAULT_NCC_THRESHOLD
+            self.streak[idx] = self.streak[idx]+1 if hit else 0
+            self.since[idx] = (stamp if self.since[idx] is None else self.since[idx]) if hit else None
+            if self.streak[idx] >= CONFIRM_FRAMES and self._held(idx, stamp):
                 confirmed.append(SIDES[idx])
         return tuple(confirmed)
+
+    def _held(self, idx: int, stamp: float | None) -> bool:
+        """旗 ON の時、続きが confirm_sec 以上か。旗 OFF・時刻なしは今のまま (コマ数だけ)。"""
+        since = self.since[idx]
+        if self.confirm_sec <= 0 or stamp is None or since is None:
+            return True
+        return stamp - since >= self.confirm_sec - TIME_EPS
 
 
 def _shrink(image: np.ndarray) -> np.ndarray:

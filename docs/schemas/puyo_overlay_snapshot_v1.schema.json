@@ -602,7 +602,7 @@
           "enum": ["visible", "hidden"]
         },
         "input_status": {
-          "enum": ["verifying", "no_puyo_screen", "overlay_feedback", "calibrating", "ready"]
+          "enum": ["verifying", "frozen", "no_puyo_screen", "overlay_feedback", "calibrating", "ready"]
         },
         "calibration_progress": {"type": "integer", "minimum": 0, "maximum": 100},
         "score_roi_alignment": {

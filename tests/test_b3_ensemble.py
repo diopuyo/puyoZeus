@@ -479,7 +479,7 @@ def test_launcher_off_has_no_ensemble_key_and_on_needs_c2(tmp_path: Path) -> Non
     off = parse_user_config(dict(base), tmp_path)
     assert off.b3_ensemble is False and 'b3_ensemble' not in build_pipeline_config(off)    # pipeline_config.json は従来と同じ
     # 後続の項目が増えても、既存の位置引数の位置は変えない。
-    ensemble_position = 82  # UserConfig に b3_ensemble を追加した時の位置 (0 始まり)。
+    ensemble_position = 90  # 0.7.1 配布の基点 9cf7daa3 での位置 (0 始まり)。
     assert 'b3_ensemble' in USER_KEYS and list(UserConfig.__dataclass_fields__).index('b3_ensemble') == ensemble_position
     on = parse_user_config(dict(base, b3_c2=True, b3_skip_icon_reading=True, b3_ensemble=True), tmp_path)
     config = build_pipeline_config(on)

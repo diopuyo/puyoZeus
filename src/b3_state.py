@@ -639,6 +639,8 @@ class GameState:
         inside, started = self._match_boundary(active)
         self._accept_match_observations = inside
         if not inside:
+            if getattr(self, 'continuous_ledger', False) and self.sl is not None:
+                self.sl.update(d, placed_sides)
             self.in_match = False
             return new_game
         self.in_match = active

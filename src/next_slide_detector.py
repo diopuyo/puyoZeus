@@ -31,6 +31,8 @@ from typing import Iterable
 import numpy as np
 
 from src.recog_speed_py import ITEM_SLIDE_GRAY, STATS, audit_enabled, enabled
+
+_BGR_CHANNELS = 3
 from src.board import (
     BOARD_COLS,
     BOARD_ROWS,
@@ -135,10 +137,12 @@ class NextSlideDetector:
         adaptive_history_len: int = ADAPTIVE_HISTORY_LEN,
         adaptive_k: float = ADAPTIVE_K,
         cooldown_frames: int = DEFAULT_COOLDOWN_FRAMES,
+        fast_gray: bool = False,
     ) -> None:
         if side not in ("1P", "2P"):
             raise ValueError(f"side must be '1P' or '2P', got {side!r}")
         self._side = side
+        self._fast_gray = bool(fast_gray)
         self._diff_threshold = float(diff_threshold)
         self._adaptive_k = float(adaptive_k)
         self._cooldown_frames = int(cooldown_frames)
@@ -150,6 +154,7 @@ class NextSlideDetector:
         # live_recog_speed_py (既定 OFF): 直前に使った現コマと、その ROI のグレー画像。
         # 次のコマの prev_frame が「同じ画像オブジェクト」なら前コマ側のグレー化を省く。
         self._gray_cache: tuple[np.ndarray, tuple[np.ndarray | None, ...]] | None = None
+        self._diff_buffers: dict[int, np.ndarray] = {}
 
     @property
     def side(self) -> str:
@@ -161,6 +166,7 @@ class NextSlideDetector:
         self._cooldown = 0
         self._last_diff_score = 0.0
         self._gray_cache = None
+        self._diff_buffers.clear()
 
     def _get_rois(self) -> tuple[tuple[int, int, int, int], ...]:
         """side に応じた next/dnext ROI 4 つを返す."""
@@ -194,8 +200,26 @@ class NextSlideDetector:
         # 高速化のため簡易 gray (B+G+R)/3。BGR vs RGB は問わない。
         return patch.astype(np.float32).mean(axis=2)
 
+    @staticmethod
+    def _extract_roi_gray_fast(
+        frame: np.ndarray | None, roi: tuple[int, int, int, int],
+    ) -> np.ndarray | None:
+        """uint8の3色は和が765以下なので、float32で同じ平均を少ない配列で作る。"""
+        if (frame is None or frame.ndim != 3 or frame.dtype != np.uint8
+                or frame.shape[2] != _BGR_CHANNELS):
+            return NextSlideDetector._extract_roi_gray(frame, roi)
+        height, width = frame.shape[:2]
+        y1, y2, x1, x2 = roi
+        if y1 < 0 or x1 < 0 or y2 > height or x2 > width or y2 <= y1 or x2 <= x1:
+            return None
+        patch = frame[y1:y2, x1:x2]
+        gray = np.add(patch[:, :, 0], patch[:, :, 1], dtype=np.float32)
+        np.add(gray, patch[:, :, 2], out=gray)
+        gray /= _BGR_CHANNELS
+        return gray
+
     def _compute_diff_score(
-        self, prev_frame: np.ndarray, curr_frame: np.ndarray,
+        self, prev_frame: np.ndarray, curr_frame: np.ndarray, fast_gray: bool = False,
     ) -> float:
         """全 NEXT ROI 共通の平均絶対差分 (gray) を計算."""
         diffs: list[float] = []
@@ -205,6 +229,7 @@ class NextSlideDetector:
         # (同じ画素・同じ式なので値は同じ。強参照を持つので画像は書き換わらない)。
         prev_grays = cached[1] if reuse and cached is not None and cached[0] is prev_frame else None
         curr_grays: list[np.ndarray | None] = []
+        extract = self._extract_roi_gray_fast if fast_gray else self._extract_roi_gray
         for index, roi in enumerate(self._get_rois()):
             if prev_grays is not None:
                 prev_gray = prev_grays[index]
@@ -212,20 +237,32 @@ class NextSlideDetector:
                 if audit_enabled():
                     self._audit_prev_gray(prev_gray, prev_frame, roi)
             else:
-                prev_gray = self._extract_roi_gray(prev_frame, roi)
-            curr_gray = self._extract_roi_gray(curr_frame, roi)
+                prev_gray = extract(prev_frame, roi)
+            curr_gray = extract(curr_frame, roi)
             curr_grays.append(curr_gray)
             if prev_gray is None or curr_gray is None:
                 continue
             if prev_gray.shape != curr_gray.shape:
                 continue
-            diffs.append(float(np.abs(prev_gray - curr_gray).mean()))
+            if fast_gray:
+                diffs.append(self._mean_diff_reusing_buffer(index, prev_gray, curr_gray))
+            else:
+                diffs.append(float(np.abs(prev_gray - curr_gray).mean()))
         self._gray_cache = (curr_frame, tuple(curr_grays)) if reuse else None
         if not diffs:
             return 0.0
         # 全 ROI の平均ではなく最大を採用: スライド初期は next_top のみが
         # 動き、他 ROI はまだ静止のことが多いため、平均だと信号が薄まる。
         return max(diffs)
+
+    def _mean_diff_reusing_buffer(self, index: int, previous: np.ndarray, current: np.ndarray) -> float:
+        """入力のグレー画像を変えず、差分用の配列だけを次コマへ使い回す。"""
+        scratch = self._diff_buffers.get(index)
+        if scratch is None or scratch.shape != previous.shape:
+            scratch = self._diff_buffers[index] = np.empty_like(previous)
+        np.subtract(previous, current, out=scratch)
+        np.abs(scratch, out=scratch)
+        return float(scratch.mean())
 
     def _audit_prev_gray(
         self, reused: np.ndarray | None, prev_frame: np.ndarray, roi: tuple[int, int, int, int],
@@ -253,17 +290,9 @@ class NextSlideDetector:
         prev_frame: np.ndarray | None,
         curr_frame: np.ndarray | None,
         verify_motion: bool = False,
+        verify_upper: bool = False,
     ) -> SlideMotionResult:
-        """1 frame 分の (prev, curr) 比較を実行.
-
-        Args:
-            prev_frame: 直前 frame (BGR uint8, 1080x1920 想定)。
-            curr_frame: 現 frame。
-                どちらかが None なら slide_motion=False で skip。
-
-        Returns:
-            SlideMotionResult.
-        """
+        """前後のBGRコマを比較する。どちらかがNoneなら移動なしを返す。"""
         # cooldown 消化
         if self._cooldown > 0:
             self._cooldown -= 1
@@ -275,14 +304,15 @@ class NextSlideDetector:
                 threshold_used=self._diff_threshold,
             )
 
-        diff_score = self._compute_diff_score(prev_frame, curr_frame)
+        diff_score = self._compute_diff_score(
+            prev_frame, curr_frame, **({'fast_gray': True} if verify_upper or self._fast_gray else {}))
         self._last_diff_score = diff_score
         threshold = self._adaptive_threshold()
 
         # スライド検出: cooldown 中は発火しない
         candidate = diff_score >= threshold and self._cooldown == 0
         slide = candidate and (
-            not verify_motion or verified_next_motion(prev_frame, curr_frame, self._side)
+            not verify_motion or verified_next_motion(prev_frame, curr_frame, self._side, include_upper=verify_upper)
         )
         if slide:
             self._cooldown = self._cooldown_frames

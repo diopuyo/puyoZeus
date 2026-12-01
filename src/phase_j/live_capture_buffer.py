@@ -20,6 +20,8 @@ class BufferedCapture:
     def __init__(self, factory: Callable, arguments: tuple, priority: Any,
                  clock: Callable[[], float] = time.perf_counter,
                  expose_metadata: bool = False) -> None:
+        from .live_assist_signal import signal
+        self.arrival = signal('arrival.json')
         self.factory, self.arguments, self.priority, self.clock = factory, arguments, priority, clock
         self.frames: deque = deque()
         self.condition, self.stop, self.started = Condition(), Event(), Event()
@@ -79,6 +81,8 @@ class BufferedCapture:
                 captured = self.clock()
                 ok, image = capture.read()
                 if ok and image is not None:
+                    if self.arrival:
+                        self.arrival.write()
                     self._offer(captured, image)
                 else:
                     with self.condition:

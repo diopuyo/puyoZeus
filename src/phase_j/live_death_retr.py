@@ -46,7 +46,7 @@ def capture(b3: Any, notice: Any) -> None:
     if os.environ.get(ENV_ENABLED) != '1' or unified is None or unified.worker is None:
         return
     frame, _, _, epoch = notice.b3
-    changed = epoch != b3.epoch
+    changed = epoch != b3.epoch or frame.get('continuity_source') != getattr(b3, '_continuity_source', None)
     adopted = None if changed else b3.adopted_game
     generation = b3.generation + int(changed)
     generation += int(frame.get('adopted_game') is not None and frame['adopted_game'] != adopted)

@@ -1,4 +1,5 @@
 """6回目の修正を模擬プロセスと合成画像だけで確認する。"""
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -92,24 +93,39 @@ def test_feedback_blocks_accepted_frames_then_recovers(monkeypatch: pytest.Monke
     from src.phase_j.live_device import DeviceConfig, FrameContinuity
     from tests.phase_j.test_dshow_color import FakeDevice
     import time
-    start, statuses = time.perf_counter(), []
+    # 実時間の切れ目で入力を変えると、非同期の検査が目印を一度も見ないことがある。
+    deadline_sec = 10
+    required_hold_reads = 2
+    statuses: list[str] = []
     clean = np.zeros((1080, 1920, 3), dtype=np.uint8)
     marked = clean.copy()
     marker = marker_image()
     marked[20:20 + marker.shape[0], 948:948 + marker.shape[1]] = marker
     device = FakeDevice(clean)
-    device.read = lambda: (True, marked if 1 <= time.perf_counter() - start < 2 else clean)
+    marking = False
+
+    def read() -> tuple[bool, np.ndarray]:
+        hold_reads = statuses.count('overlay_feedback')
+        return True, marked if marking and hold_reads < required_hold_reads else clean
+
+    device.read = read
     monkeypatch.setenv('PUYO_LIVE_VERIFY_ASYNC', '0')
     monkeypatch.setenv('PUYO_LIVE_ASYNC_SCREEN_VERIFY', '0')
     monkeypatch.setattr(FrameContinuity, 'ready', lambda *args: True)
-    source = DirectShowSource(DeviceConfig('synthetic', 0, color_correction='off'), 3,
+    source = DirectShowSource(DeviceConfig('synthetic', 0, color_correction='off'), deadline_sec,
         lambda: None, lambda *args: device, lambda image: True,
-        time.perf_counter, time.sleep,
-        on_status=statuses.append)
-    frames = list(source)
-    assert 'overlay_feedback' in statuses and device.released
-    assert any(frame.media_sec < 1 for frame in frames)
-    assert any(frame.media_sec >= 2 for frame in frames)
+        time.perf_counter, time.sleep, on_status=statuses.append)
+    with closing(iter(source)) as frames:
+        assert np.array_equal(next(frames).image, clean)
+        marking = True
+        for frame in frames:
+            if 'overlay_feedback' in statuses:
+                assert statuses.count('overlay_feedback') >= required_hold_reads
+                assert np.array_equal(frame.image, clean)
+                break
+        else:
+            pytest.fail(f'回り込みの保留から復帰しなかった: {statuses[-3:]}')
+    assert device.released
 
 
 def test_feedback_on_accepted_synthetic_input() -> None:

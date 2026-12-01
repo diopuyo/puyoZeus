@@ -12,6 +12,7 @@ from src.chain import ChainSimulator
 from src.board_state_machine import BoardState
 from src.exchange_event_evaluator import evaluate_exchange_event
 from src.exchange_event_tracker import SIDE_LABELS
+from src.exchange_proof_budget import carry_enabled
 from src.exchange_virtual_board import land_pending_ojama_onto_board
 from src.indicators_v2 import (SEC_PER_HAND, estimate_chain_anim_duration_sec,
                                near_future_fire_power, NEAR_FUTURE_KNOWN_HAND_SLOTS)
@@ -113,6 +114,7 @@ class ExchangeLandingProjection:
         self.key: tuple | None = None
         self.drops = (0, 0)
         self.counts = [0, 0]
+        self._last_probability: tuple[float, float, dict] | None = None
         self.last: dict | None = None
         self.latest: tuple = ()
         self.amount_key: tuple | None = None
@@ -207,8 +209,12 @@ class ExchangeLandingProjection:
         if getattr(overlay, 'death_retr', None) is not None:
             key += (tuple(overlay.death_retr['values']),)
             reassess = reassess or self.key != key
-        if key != self.key:
-            self.last = self._evaluate(overlay, snapshot, self.latest, incoming, hands, base, t_sec)
+        retry = (key == self.key and self.last is not None and carry_enabled()
+                 and any(row and row.get('budget', {}).get('pending')
+                         for row in self.last.get('multi_landing', ())))
+        if key != self.key or retry:
+            previous = {'previous_probability': self._last_probability} if retry else {}
+            self.last = self._evaluate(overlay, snapshot, self.latest, incoming, hands, base, t_sec, **previous)
             if getattr(overlay, '_midchain', None) is not None:
                 self.last['midchain_prediction'] = overlay._midchain.provenance(overlay._game, record.chains)
             if self.hands_observation is not None:
@@ -403,14 +409,16 @@ class ExchangeLandingProjection:
                 np.asarray(latest[0].queue).tobytes(), np.asarray(latest[1].queue).tobytes(), elapsed, *ledger)
 
     def _evaluate(self, overlay: Any, snapshot: Any, latest: tuple, incoming: list,
-                  hands: tuple, base: dict, t_sec: float) -> dict:
+                  hands: tuple, base: dict, t_sec: float,
+                  previous_probability: tuple[float, float, dict] | None = None) -> dict:
         """既定はE22そのまま。明示ONだけ複数着弾の保守的証明を追加する。"""
         from src.exchange_death_inputs import death_inputs
         engine = getattr(self, 'post_counter_bound', None)
         audit = engine.audit if engine is not None else []
         audit_start = getattr(audit, 'append_count', len(audit))
         context = death_inputs(self, overlay, latest, incoming) if self.death_only_inputs else None
-        value = self._evaluate_single(overlay, snapshot, latest, incoming, hands, base, t_sec, context)
+        value = self._evaluate_single(overlay, snapshot, latest, incoming, hands, base, t_sec, context,
+                                      previous_probability)
         if context is not None:
             value['death_incoming'] = context['incoming']
             value['hidden_death_scores'] = [v['score'] if v else None for v in context['hidden']]
@@ -431,17 +439,15 @@ class ExchangeLandingProjection:
         return value
 
     def _evaluate_single(self, overlay: Any, snapshot: Any, latest: tuple, incoming: list,
-                         hands: tuple, base: dict, t_sec: float, context: dict | None = None) -> dict:
+                         hands: tuple, base: dict, t_sec: float, context: dict | None = None,
+                         previous_probability: tuple[float, float, dict] | None = None) -> dict:
         """完走後の受け盤面で窒息と応手不足を確認し、回避不能なら固定する。"""
         boards = tuple(s.board for s in latest)
         responses, credit = self._receivers(overlay.tracker, latest, incoming)
-        gfe, counter = self._probability_inputs(overlay, snapshot, latest, incoming, hands, t_sec)
-        probability = logit_mean(base["p1"], gfe)
-        if getattr(overlay.tracker, 'hidden_row_belief', None) is not None:
-            from src.exchange_hidden_row_probability import weighted_landing
-            weighted = weighted_landing(self, overlay, snapshot, latest, hands, base, t_sec)
-            if weighted is not None:
-                probability, gfe, counter = weighted
+        # 同じ鍵の証明を再開する時は、元の確率を維持し、死亡の条件だけを再検査する。
+        self._last_probability = previous_probability or self._landing_probability(
+            overlay, snapshot, latest, incoming, hands, base, t_sec)
+        probability, gfe, counter = self._last_probability
         boards, responses, certain = self._death_boards(overlay.tracker, boards, responses, credit)
         probability_incoming = incoming
         if context is not None:
@@ -508,6 +514,17 @@ class ExchangeLandingProjection:
                 dead.append(SIDE_LABELS[i])
         return dict(required_cancel=required, near_future_send=available, dead_sides=dead,
                     overflow_rows=margins, verified_attack=evidence, optimistic_send=optimistic, proofs=proofs)
+
+    def _landing_probability(self, overlay: Any, snapshot: Any, latest: tuple, incoming: list,
+                             hands: tuple, base: dict, t_sec: float) -> tuple[float, float, dict]:
+        gfe, counter = self._probability_inputs(overlay, snapshot, latest, incoming, hands, t_sec)
+        probability = logit_mean(base["p1"], gfe)
+        if getattr(overlay.tracker, 'hidden_row_belief', None) is not None:
+            from src.exchange_hidden_row_probability import weighted_landing
+            weighted = weighted_landing(self, overlay, snapshot, latest, hands, base, t_sec)
+            if weighted is not None:
+                return weighted
+        return probability, gfe, counter
 
     def _probability_inputs(self, overlay: Any, snapshot: Any, latest: tuple,
                             incoming: list, hands: tuple, stamp: float) -> tuple:

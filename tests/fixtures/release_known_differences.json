@@ -14,5 +14,17 @@
   "live_chain_end_formula": {
     "obs": false,
     "release": true
+  },
+  "live_frozen_display": {
+    "obs": false,
+    "release": true
+  },
+  "live_frozen_reconnect": {
+    "obs": false,
+    "release": true
+  },
+  "live_input_state_log": {
+    "obs": false,
+    "release": true
   }
 }

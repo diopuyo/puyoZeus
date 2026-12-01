@@ -40,6 +40,20 @@ class StreamingGameState(GameState):
         self.start_t = float('inf')
         self.started = False
 
+    continuous_ledger = False
+    _ledger_game: int | None = None
+
+    def inherit_ledger(self, previous: StreamingGameState) -> None:
+        self.sl = previous.sl
+        self._ledger_game = previous.game_idx
+
+    def reset_game(self, game_idx: int) -> None:
+        saved = self.sl if self.continuous_ledger and self._ledger_game == game_idx else None
+        super().reset_game(game_idx)
+        if saved is not None:
+            self.sl = saved
+        self._ledger_game = game_idx
+
     def accept(self, frame: dict, queues: tuple[QueueObservation, ...]) -> None:
         for q in queues:
             if q.frame > frame['frame'] or q.side not in SIDE_NAMES:

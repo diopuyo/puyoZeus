@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
+import sys
 import time
+import traceback
 from typing import Any
 from uuid import uuid4
 import os
@@ -22,14 +24,21 @@ from .live_terminal_hold import TerminalDisplayHold
 from .live_match_number import PublicMatchNumber
 from .live_instance_guard import exclusive_bind_default
 from .live_debug_panel import with_debug_panel
-from src.production_config import EVALUATION_FRESHNESS_GATE_DEFAULT, TERMINAL_DISPLAY_HOLD_DEFAULT
+from src.production_config import (EVALUATION_FRESHNESS_GATE_DEFAULT, LIVE_SESSION_WINS_DEFAULT,
+                                   TERMINAL_DISPLAY_HOLD_DEFAULT)
 
 PUBLISH_PERIOD_SEC = 0.5
+# 1 行の公開の失敗 (同じ種類) について traceback を出す回数の上限と、種類を覚える数の上限。
+ROW_FAULT_TRACEBACK_LIMIT = 3
+ROW_FAULT_KIND_LIMIT = 16
+ROW_FAULT_MESSAGE_CHARS = 120
 MILLISECONDS = 1000.0
 EVEN_THRESHOLD = 3.0
 HTTP_OK = 200
 PUBLISHER_JOIN_PERIODS = 4
 PROJECTED_SOURCES = frozenset({'S3_landing', 'unavoidable_death'})
+# docs/schemas/puyo_overlay_snapshot_v1.schema.json の display.score_roi_alignment.<side> の欄 (余分な欄は不可)
+PUBLIC_SCORE_ROI_KEYS = ('ready', 'samples', 'offset')
 HTML = Path(__file__).with_name('overlay.html').read_text(encoding='utf-8')
 
 
@@ -40,6 +49,16 @@ def utc_now() -> str:
 def initial_snapshot(assets: dict[str, str]) -> OverlaySnapshot:
     state = initial_state(Bootstrap('live-' + uuid4().hex, assets=assets))
     return project_snapshot(state, PublicationContext(0, utc_now(), int(time.perf_counter() * MILLISECONDS)))
+
+
+def public_score_roi_alignment(alignment: dict[str, Any]) -> dict[str, Any]:
+    """式の枠の状態から、公開の決まり (snapshot の schema) にある欄だけを写す。
+
+    中の状態には旗で欄が足される (W73 の digit_samples 等)。そのまま載せると schema 違反で公開が
+    fail closed になり、配信 worker が止まる (11/25 の本物の OBS の確かめで勝率が一度も出なかった原因)。
+    """
+    return {side: {key: state[key] for key in PUBLIC_SCORE_ROI_KEYS if key in state}
+            for side, state in alignment.items()}
 
 
 def result_snapshot(initial: OverlaySnapshot, row: dict[str, Any], now: float,
@@ -66,7 +85,8 @@ def result_snapshot(initial: OverlaySnapshot, row: dict[str, Any], now: float,
     payload['input'].update(event_seq=row['frame'])
     calibration = row.get('input_calibration')
     if calibration and 'score_roi_alignment' in calibration:
-        payload['display']['score_roi_alignment'] = calibration['score_roi_alignment']
+        payload['display']['score_roi_alignment'] = public_score_roi_alignment(
+            calibration['score_roi_alignment'])
     if row.get('_terminal_display_held'):
         fill_terminal(payload, row, now)
         return OverlaySnapshot.from_mapping(payload)
@@ -156,7 +176,7 @@ def input_hold(payload: dict[str, Any], row: dict[str, Any], now: float,
     """未確認入力では架空の勝率を作らず、HOLDの文字だけを表示する。"""
     state = row.get('input_calibration', dict(phase='verifying', progress=0))
     phase, progress = state['phase'], state['progress']
-    message = {'obs_stopped': 'OBS の仮想カメラを開始してください', 'overlay_feedback': '表示の映り込み：仮想カメラの出力をソースにしてください', 'verifying': '入力確認中', 'no_puyo_screen': '試合待ち',
+    message = {'frozen': '映像が止まっています（ゲーム機・キャプチャの画面を確認してください）', 'obs_stopped': 'OBS の仮想カメラを開始してください', 'overlay_feedback': '表示の映り込み：仮想カメラの出力をソースにしてください', 'verifying': '入力確認中', 'no_puyo_screen': '試合待ち',
                'calibrating': f'色を較正中 {progress}%'}[phase]
     payload['display'].update(visibility='visible', status='hold', input_status=phase,
         calibration_progress=progress, message=message, update_reason='hold_started',
@@ -179,9 +199,35 @@ def evaluation_hold(payload: dict, row: dict, now: float, started: float | None)
 class LiveStreamState(StreamState):
     """既存SSEの購読契約を保ち、遅い購読者にも最新一件だけ残す。"""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._decided_matches: set[tuple[str, str]] = set()
+        self._session_wins = {'1P': 0, '2P': 0}
+        self._publish_wins = os.getenv('PUYO_LIVE_SESSION_WINS', str(int(LIVE_SESSION_WINS_DEFAULT))) == '1'
+
+    def _record_result(self, payload: dict[str, Any]) -> None:
+        """同じ決着の再公開・再送ではこの配信の勝ち数を増やさない。
+        評価なしの公開 (validator._unavailable_practical) には source が無いので、欄は全部 get で読む
+        (11/28 合流後の全件試験で、KeyError で配信 worker が落ちる 41 件を検出)。"""
+        identity = payload.get('identity') or {}
+        key = identity.get('session_id'), identity.get('match_id')
+        terminal = payload.get('terminal') or {}
+        winner = terminal.get('winner') if terminal.get('state') == 'confirmed' else None
+        practical = (payload.get('evaluations') or {}).get('practical') or {}
+        if (winner is None and practical.get('source') == 'confirmed_death'
+                and practical.get('availability') == 'available'):
+            winner = {1.0: '1P', 0.0: '2P'}.get(practical.get('p1_win_probability'))
+        if winner in self._session_wins and all(key) and key not in self._decided_matches:
+            self._decided_matches.add(key)
+            self._session_wins[winner] += 1
+
     def publish(self, snapshot: OverlaySnapshot) -> None:
         payload = snapshot.to_mapping()
         with self._lock:
+            if self._publish_wins:
+                self._record_result(payload)
+            if self._publish_wins and self._decided_matches:
+                payload['session_wins'] = self._session_wins.copy()
             self._latest_payload = payload
             for queue in self._subscribers:
                 if queue.full():
@@ -260,6 +306,7 @@ class LiveOverlayServer(StreamOverlayServer):
                 if event == 'analysis':
                     self.last_analysis = time.perf_counter()
                     self.last_sequence = sequence
+
                 if event == 'analysis' and 'capture_monotonic_sec' in data['timing']:
                     with owner.sent_lock:
                         owner.sent.setdefault(data['identity']['stream_seq'],
@@ -306,6 +353,10 @@ class LivePublisher:
             from .live_ama_publication import AmaPublication
             self.ama_publication = AmaPublication()
         self.error: BaseException | None = None
+        # 1 行の公開の失敗 (worker は止めない)。数と最後の例外は診断用。close() の振る舞いには使わない。
+        self.row_fault_count = 0
+        self.last_row_fault: Exception | None = None
+        self.row_fault_kinds: dict[str, int] = {}
         self.thread = Thread(target=self._run, name='sse-publisher', daemon=True)
 
     def start(self) -> None:
@@ -463,14 +514,14 @@ class LivePublisher:
                         hold_media = row['t_sec']
                     hold = (hold or time.perf_counter()) if stale else None
                     revision += 1
-                    self._publish(dict(row, hold_media_sec=hold_media), revision, hold)
+                    self._publish_or_hold(dict(row, hold_media_sec=hold_media), revision, hold)
                     previous = row['frame']
                     last_row = row
                 next_publish = time.perf_counter() + PUBLISH_PERIOD_SEC
                 if self.stop.is_set():
                     break
         except BaseException as error:
-            self.error = error
+            self._fail(error)
 
     def _run_completed(self) -> None:
         """確定イベントだけで公開。接続維持は既存SSE heartbeatへ任せる。"""
@@ -483,20 +534,75 @@ class LivePublisher:
                     self.ready.clear()
                 if row is not None and row is not previous:
                     hold = time.perf_counter() if row.get('hold') else None
-                    self._publish(row, 0, hold)
+                    self._publish_or_hold(row, 0, hold)
                     previous = row
                     expired = None
                 elif (self.terminal_visible and self.terminal is not None
                       and not self.terminal.active(time.perf_counter())):
-                    self._publish(row, 0, None)
+                    self._publish_or_hold(row, 0, None)
                 elif (self.freshness_gate and row is not expired
                       and evaluation_stale(row, time.perf_counter())):
-                    self._publish(row, 0, None)
+                    self._publish_or_hold(row, 0, None)
                     expired = row
                 if self.stop.is_set():
                     break
         except BaseException as error:
-            self.error = error
+            self._fail(error)
+
+    def _publish_or_hold(self, row: dict[str, Any], revision: int, hold: float | None) -> None:
+        """1 行の公開で例外が出ても worker を止めない。その行は評価の失敗と同じ HOLD で出し、次の正しい行で戻る。
+
+        以前は例外 1 回でスレッドが終わり、認識・評価は回り続けるのに表示が最後の 1 枚で固まった (11/25 の見直しの 3)。
+        HOLD の公開まで失敗した時だけ、今までどおり _fail で止まる。
+        """
+        try:
+            self._publish(row, revision, hold)
+            return
+        except Exception as error:
+            self._note_row_fault(error)
+        self._publish_fault_hold(row, hold)
+
+    def _note_row_fault(self, error: Exception) -> None:
+        """失敗を数え、同じ種類の traceback は上限まで出す。"""
+        self.row_fault_count += 1
+        self.last_row_fault = error
+        kind = f'{type(error).__name__}: {str(error)[:ROW_FAULT_MESSAGE_CHARS]}'
+        if kind not in self.row_fault_kinds and len(self.row_fault_kinds) >= ROW_FAULT_KIND_LIMIT:
+            return
+        seen = self.row_fault_kinds[kind] = self.row_fault_kinds.get(kind, 0) + 1
+        if seen > ROW_FAULT_TRACEBACK_LIMIT:
+            return
+        print(f'配信workerの1行の公開が失敗しました (HOLDにして続けます、同じ種類 {seen} 回目)',
+              file=sys.stderr, flush=True)
+        traceback.print_exception(error, file=sys.stderr)
+        sys.stderr.flush()
+
+    def _publish_fault_hold(self, row: dict[str, Any], hold: float | None) -> None:
+        """公開できなかった行の代わりに、時刻と試合の番号だけを写した HOLD (prediction_worker_fault) を出す。
+
+        元の行の中身 (較正の表・決着の表示など) は失敗の原因かもしれないので写さない。
+        """
+        now = time.perf_counter()
+        fault = dict(frame=row['frame'], t_sec=row['t_sec'], game=row['game'],
+                     captured_at=row['captured_at'], recognized_at=row['recognized_at'],
+                     evaluated_at=row['evaluated_at'], queue_depth=0, raw_probability=None,
+                     hold=True, evaluation_error=True,
+                     **({'public_game': row['public_game']} if 'public_game' in row else {}))
+        with self.lock:
+            revision = self.hub.latest.identity['reducer_revision'] + 1
+            snapshot = result_snapshot(self.initial, fault, now, revision, hold or now,
+                                       freshness_gate=self.freshness_gate)
+            published = self.hub.publish(snapshot)
+            if published.fail_closed:
+                raise ValueError(f'公開DTO不正 (HOLD): {published.validation_report}')
+            self.state.publish(published.snapshot)
+
+    def _fail(self, error: BaseException) -> None:
+        """配信 worker の失敗を残す。以前は close() まで黙っていて、表示が止まった理由が記録に無かった (11/25)。"""
+        self.error = error
+        print('配信workerが失敗しました (以後の公開は止まります)', file=sys.stderr, flush=True)
+        traceback.print_exception(error, file=sys.stderr)
+        sys.stderr.flush()
 
     def _wait_timeout(self) -> float | None:
         """完了通知がなくても決着の期限ちょうどに解除を公開する。"""

@@ -43,6 +43,7 @@ class SideHistory:
     last_trigger: float | None = None
     sequence: int = 0
     ojama_entry: dict | None = None
+    last_formula_sec: float = float('-inf')
 
 
 @dataclass
@@ -51,6 +52,8 @@ class RecordObserver:
     sides: dict[str, SideHistory] = field(default_factory=lambda: {s: SideHistory() for s in ("1P", "2P")})
     last_game: int | None = None
     last_time: float | None = None
+    enable_fire_association: bool = False
+    prefire_selector: Any = None
 
     def update(self, row: dict) -> list[dict]:
         """同一フレームを基準に両側を観測する。"""
@@ -65,7 +68,10 @@ class RecordObserver:
             self.sides = {s: SideHistory() for s in self.sides}
             self.last_game = row["game_idx"]
         for side in row["sides"]:
-            events.extend(self._side(row, side))
+            current = self._side(row, side)
+            if self.prefire_selector is not None:
+                current = self.prefire_selector.observe(row, side, current)
+            events.extend(current)
         return events
 
     def _event(self, row: dict, side: str, kind: str, **values: Any) -> dict:
@@ -108,6 +114,9 @@ class RecordObserver:
 
     def _side(self, row: dict, side: dict) -> list[dict]:
         """発火・式・着弾・設置候補を一方向の観測列として抽出する。"""
+        if self.enable_fire_association:
+            from src.record_fire_association import observe
+            return observe(self, row, side)
         history = self.sides[side["side"]]
         events = []
         chain = side["chain"]

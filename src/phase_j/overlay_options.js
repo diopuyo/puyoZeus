@@ -16,7 +16,7 @@ window.OverlayOptions=(()=>{
     'content_hands','content_return','content_margin','content_bound','content_unknown',
     'content_active','content_step','content_length','content_remaining','content_seconds',
     'content_k1','content_colors','content_ojama','content_model'];
-  const flags=[...contentFlags,'graph_autoscale','band','numbers','recent','full','status','details','mascot','mascot_dopamine_mode','mascot_motion','mascot_eyes','mascot_expressions','mascot_flip_right','mascot_bloodshot','debug_panel','vgraph'];
+  const flags=[...contentFlags,'graph_autoscale','band','numbers','recent','full','status','details','mascot','mascot_dopamine_mode','mascot_motion','mascot_eyes','mascot_expressions','mascot_flip_right','mascot_bloodshot','debug_panel','vgraph','idle_display'];
   // 配信で読む主要項目だけを既定表示し、補足は個別設定で追加する。
   const defaultContents=['pending','return','margin','step','length','k1'].map(key=>`content_${key}`);
   /** @param {object} input @returns {object} */
@@ -66,7 +66,7 @@ window.OverlayOptions=(()=>{
     const layout=selected.layout||'center', isL=layout.startsWith('l-');
     const mode=selected.mascot_dopamine_mode!==false;
     return {...Object.fromEntries(contentFlags.map(key=>[key,defaultContents.includes(key)])),layout,midline:'adaptive',theme:'pop',corner:isL?layout.slice(2):'top-left',scale:DEFAULT_SCALE,font:'medium',
-      mascot_dopamine:'normal',mascot_speed:'1',mascot_bloodshot:false,debug_panel:false,vgraph:false,mascot_band_edges:[...BAND_EDGES],language:'auto',mascot:true,mascot_dopamine_mode:mode,mascot_motion:mode,mascot_eyes:true,mascot_expressions:mode,mascot_flip_right:false,mascot_position:'card',mascot_size:'medium',
+      mascot_dopamine:'normal',mascot_speed:'1',mascot_bloodshot:false,debug_panel:false,idle_display:defaults.distribution_idle_default===true,vgraph:false,mascot_band_edges:[...BAND_EDGES],language:'auto',mascot:true,mascot_dopamine_mode:mode,mascot_motion:mode,mascot_eyes:true,mascot_expressions:mode,mascot_flip_right:false,mascot_position:'card',mascot_size:'medium',
       graph_autoscale:true,value_display:DEFAULT_VALUE_DISPLAY,band:true,numbers:true,recent:!['minimal','card'].includes(layout),full:isL||layout==='card',status:true,
       details:isL||layout==='data',...selected};
   }
@@ -102,6 +102,8 @@ window.DistributionStatus=(state,language='ja')=>{
     'OBS の仮想カメラを探しています。少しお待ちください。','Looking for OBS Virtual Camera. Please wait.');
   if(!state.running) return value('stopped','起動前','Ready to start',
     'OBS の仮想カメラを開始し、上の「起動」を押してください。','Start OBS Virtual Camera, then click Start above.');
+  if(d.calibration==='frozen') return value('error','要対応','Needs attention',
+    '映像が止まっています（ゲーム機・キャプチャの画面を確認してください）','Video is frozen. Check the console or capture screen.');
   if(d.calibration==='obs_stopped') return value('error','要対応','Needs attention',
     'OBS の仮想カメラが止まっています。OBS の「仮想カメラ開始」を押してください',
     'OBS Virtual Camera has stopped. Click Start Virtual Camera in OBS.');

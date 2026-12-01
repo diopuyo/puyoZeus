@@ -102,12 +102,48 @@ function installInputPreview() {
   setInterval(refresh,1000);refresh();
 }
 
+function renderInputAssist(view,en) {
+  if(!view) return;
+  let section=get('input-assist');
+  if(!section) {
+    section=document.createElement('section');section.id='input-assist';
+    get('app-notice').after(section);
+    for(const tag of ['strong','p','p','button','button','small']) section.append(document.createElement(tag));
+    ['video','recognition'].forEach((kind,index)=>{
+      const button=section.querySelectorAll('button')[index];button.type='button';
+      button.onclick=async()=>{
+        button.disabled=true;
+        try {await distributionPost('/api/recover/'+kind,{});section.lastChild.textContent=document.documentElement.lang==='en'?'Request sent':'復旧を要求しました';}
+        catch(error){section.lastChild.textContent=errorMessage(error);}
+        finally {button.disabled=false;}
+      };
+    });
+  }
+  section.dataset.fault=String(Boolean(view.faults.length));
+  const [title,health,guide,video,analysis]=section.children;
+  const i=en?1:0;
+  const labels={ready:['正常','Ready'],checking:['確認中','Checking'],recovery_wait:['確認中','Checking'],
+    active:['動作中','Running'],waiting:['待機中','Waiting'],stalled:['停止','Stalled'],off:['連携なし','Off'],
+    connected:['接続済み','Connected'],streaming:['配信中','Streaming'],unavailable:['接続できません','Unavailable'],
+    repeated:['停止','Frozen'],wrong_size:['サイズ違い','Wrong size'],read_failed:['未受信','No signal']};
+  const label=key=>labels[key]?.[i]||labels.checking[i];
+  title.textContent=en?'Input status':'入力の状態';
+  health.textContent=[(en?'Video · ':'映像 · ')+label(view.video)+(view.video==='repeated'?' '+view.seconds+(en?' s':' 秒'):''),
+    (en?'Analysis · ':'認識 · ')+label(view.recognition),'OBS · '+label(view.obs)+(view.virtual_camera==null?'':view.virtual_camera?(en?' / camera on':' / カメラ作動中'):(en?' / camera off':' / カメラ停止'))].join('　');
+  guide.textContent=view.guidance.map(row=>row[i]+' — '+row[i+2]).join(' ');
+  if(['read_failed','repeated'].includes(view.video)) guide.textContent+=(en?' Automatic reopen attempts ':' 自動の開き直し ')+view.attempts+'/'+view.limit;
+  if(view.attempts>=view.limit) guide.textContent+=en?' · Choose Reopen video to try again.':' · 再試行するには「映像を受け取り直す」を押してください。';
+  if(view.restarts||view.recognition==='stalled') guide.textContent+=(en?' Automatic restarts ':' 自動の再起動 ')+view.restarts+'/'+view.restart_limit;
+  video.textContent=en?'Reopen video':'映像を受け取り直す';analysis.textContent=en?'Restart analysis':'認識をやり直す';
+}
+
 /** @param {object} state @returns {void} */
 window.renderDistributionUX=state=>{
   if(!state||!get('input-device')) return;
   const d=state.diagnostics||{},en=document.documentElement.lang==='en';
-  const attention=state.error||['overlay_feedback','obs_stopped'].includes(d.calibration)||['feedback','wrong_size','obs_stopped'].includes(d.input?.reason);
+  const attention=d.assist?.faults.length||state.error||['overlay_feedback','obs_stopped','frozen'].includes(d.calibration)||['feedback','wrong_size','obs_stopped'].includes(d.input?.reason);
   const playing=state.running&&d.calibration==='ready'&&!['between_matches','no_puyo'].includes(d.match_phase);
+  renderInputAssist(d.assist,en);
   renderPortConflict(state,en);
   const key=d.restarting?'waiting':(window.inputChecking||(d.scanning&&!d.input_waiting))?'checking':attention?'attention':playing?'playing':(state.running||d.input_waiting)?'waiting':'stopped';
   const labels={checking:['確認中','Checking'],attention:['要対応','Needs attention'],playing:['解析中','Analyzing'],waiting:['試合待ち','Waiting for a match'],stopped:['停止中','Stopped']};
@@ -118,7 +154,7 @@ window.renderDistributionUX=state=>{
     playing:en?'Watching the game video.':'ゲームの映像を見ています。',
     waiting:d.restarting?(en?'Restarting analysis':'解析を再開しています'):localMessage(d.input_waiting&&d.input?.reason!=='ready'&&d.input?.message||'試合が映るのを待っています / Waiting for a match to appear'),
     stopped:en?'When ready, press Start analysis.':'準備ができたら「解析を始める」を押してください。'};
-  get('app-notice').textContent=messages[key];
+  get('app-notice').textContent=d.assist?.headline?.[en?1:0]||messages[key];
   renderStreamSteps(state,key);
   refreshObsStatus(state);
   const locationNotice=get('location-notice');locationNotice.hidden=!d.onedrive;

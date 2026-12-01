@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator
 from src.production_config import FAST_FIRST_BACKGROUND_RECHECK
 from . import live_verify_split as split
 from .live_calibration import ColorWarmup
+from .live_match_end_feed import ResultAnimationHold, result_animation_enabled
 from .live_device import DeviceConfig, DirectShowSource, VERIFY_PERIOD_SEC
 from .live_source import CapturedFrame, FrameSource, RECOGNITION_HZ
 
@@ -59,6 +60,7 @@ class ConfiguredSource(FrameSource):
                 self.on_status(phase)
             source = self.source_factory(config, self.duration-(time.perf_counter()-origin),
                                          lambda: hold('verifying'), on_status=hold)
+            self.active_source = source
             if self.on_match_end_hold is not None:
                 source.on_match_end_hold = lambda image, stamp: self.on_match_end_hold(image, stamp-origin, stamp)
             if config.fast_first_judgment:
@@ -85,6 +87,7 @@ class DeviceSession:
     _soft_enabled = False
     _soft_hold: split.SoftHoldTimer | None = None
     _in_match = False
+    _result_animation: ResultAnimationHold | None = None
 
     def __init__(self, pipe: Any, path: Path, duration: float, queue: Any) -> None:
         self.pipe, self.queue = pipe, queue
@@ -108,6 +111,8 @@ class DeviceSession:
         from .live_match_end_feed import enabled, feed
         if enabled() and getattr(pipe, '_enable_match_end_pair', False):
             self.source.on_match_end_hold = lambda image, stamp, captured: feed(self, image, stamp, captured)
+            if result_animation_enabled():
+                self._result_animation = ResultAnimationHold()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.pipe, name)
@@ -139,11 +144,12 @@ class DeviceSession:
             self.last_status = status
 
     def remember_input_diagnostics(self, diagnostics: dict[str, Any]) -> None:
-        """入力保留の原因を次の状態通知に添える。判断には使用しない。"""
+        """入力保留の原因を現在の状態判定と次の状態通知に引き渡す。"""
         self._input_diagnostics = diagnostics
 
     def hold(self, phase: str) -> None:
-        if getattr(self, '_match_end_hold_eligible', False):
+        waiting = self._result_animation is not None and self._result_animation.keep(self, phase)
+        if waiting or getattr(self, '_match_end_hold_eligible', False):
             self._clear_soft_hold()   # eligible 中は期限を進めない (1fd4b1cf の無期限の抑止はそのまま)
             self.publishing_ready = False
             self.emit(self.warmup.status(phase) if self.warmup else dict(phase=phase, progress=0))
@@ -184,7 +190,9 @@ class DeviceSession:
 
     def _forget_match(self) -> None:
         """pipe.reset() の直後に呼ぶ。soft hold が使う「試合中」の記録と期限を消す (OFF は何もしない)。"""
-        if self._soft_enabled:
+        if self._result_animation is not None:
+            self._result_animation.started = None
+        if self._soft_enabled or self._result_animation is not None:
             self._in_match = False
             self._clear_soft_hold()
 
@@ -244,11 +252,22 @@ class DeviceSession:
     def update(self, index: int, stamp: float, image: Any) -> Any:
         self._match_end_hold_eligible = False
         self._held = False
+        alignment = getattr(self.pipe, '_match_score_alignment', None)
+        source = getattr(self.source, 'active_source', None)
+        entry = getattr(source, 'entry_score_alignment', None)
+        if alignment is not None:
+            alignment.entry_offsets = entry.offsets.copy() if entry is not None else {}
+        elif entry is not None:
+            legacy = getattr(self.pipe, '_score_roi_alignment', None)
+            if legacy is not None:
+                legacy.recheck_input(image, stamp, entry.offsets)
         self.restore_calibration_metadata()
         result = self.pipe.update(index, stamp, image)
         from src.row1_publication import evaluation_result
         internal = evaluation_result(result)
-        if self._soft_enabled:
+        if self._result_animation is not None:
+            self._result_animation.started = None
+        if self._soft_enabled or self._result_animation is not None:
             # 復帰した。次の保留は新しい起点から数える。試合中かは直近の認識結果で決める。
             self._in_match = bool(getattr(internal, 'is_match_active', False))
             self._clear_soft_hold()

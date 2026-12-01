@@ -2723,7 +2723,7 @@
       "reason": "匿名化検証の入力・外部学習資産を比較する既存試験の入力。機械置換しない"
     },
     "tests/test_b3_ensemble.py": {
-      "sha256": "08ab2681dabbe6738c1f0a35b79e1e0f880392b3ef01838b5cac1cd856779e46",
+      "sha256": "3065b6be2aefd868bfb0362ee5bd0d38e9edff430c9e3cbfa0c3d4df2c6e801c",
       "reason": "匿名化検証の入力・外部学習資産を比較する既存試験の入力。機械置換しない"
     },
     "tests/test_b3_eval_adapter_sealed.py": {

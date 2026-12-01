@@ -104,7 +104,13 @@ def recognize(pipe: Any, frame: CapturedFrame) -> RecognitionNotice:
         # 試作 (既定OFF): 予告アイコン読取を盤面認識と重ねる。判定の関数・画素は同期読取と同じ。
         from .live_b3 import prefetch_warning
         timing.measure('b3_warning_prefetch', prefetch_warning, pipe, frame)
+    if os.environ.get('PUYO_FORMULA_MISSING_RETRY','0')=='1':
+        from src.formula_missing_retry import bind
+        bind(pipe,frame.image,frame.media_sec)
     result = timing.measure('board_recognition', pipe.update, frame.index, frame.media_sec, frame.image)
+    if os.environ.get('PUYO_BOARD_GHOST_GUARD','0')=='1' or os.environ.get('PUYO_BOARD_FALL_GUARD','0')=='1':
+        from src.board_visible_guard import enrich
+        result = enrich(pipe,frame.image,result)
     from src.row1_publication import evaluation_result, publication_result
     result = publication_result(timing.measure('recognition_enrich', enrich_recognition,
         pipe, frame.image, evaluation_result(result), frame.media_sec), result)
@@ -112,12 +118,16 @@ def recognize(pipe: Any, frame: CapturedFrame) -> RecognitionNotice:
                         formula_totals_from_pipeline(pipe),
                         displayed_scores(pipe, frame),
                         formula_visible_from_pipeline(pipe))
-    frozen = pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
+    select_prefire = os.environ.get('PUYO_PREFIRE_STAGE_SELECT', '0') == '1'
+    frozen = None if select_prefire else pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
     import os
     b3 = None
     if os.environ.get('PUYO_B3_JUDGMENT') == '1':
         from .live_b3 import capture
         b3 = timing.measure('b3_capture_total', capture, pipe, result, frame, view.counts)
+    if select_prefire:
+        from src.record_prefire_selection import publication
+        frozen = pickle.dumps(publication(pipe, result, frame.media_sec), protocol=pickle.HIGHEST_PROTOCOL)
     return RecognitionNotice(frame.index, frame.media_sec, frame.captured_at,
                              time.perf_counter(), frozen, view, frame.dropped_before, b3)
 
@@ -263,12 +273,14 @@ class RecognitionBridge:
                 continue
 
     def _recognize(self, pipe: Any) -> None:
+        from .live_assist_signal import with_recognition_heartbeat
+        recognize_frame = with_recognition_heartbeat(recognize)
         count = 0
         try:
             for frame in self.source:
                 if self.cancel.is_set():
                     break
-                notice = recognize(pipe, frame)
+                notice = recognize_frame(pipe, frame)
                 count += 1
                 self.recognition_rows.append(dict(frame=notice.frame, t_sec=notice.t_sec,
                     captured_at=notice.captured_at, recognized_at=notice.recognized_at,
@@ -288,6 +300,8 @@ class RecognitionBridge:
                      start: int, end: int, stride: int) -> Iterator[RecognitionNotice]:
         """最大2Hzでバッチを開始し、バッチ内はframe順に全通知を適用する。"""
         self.source = self.source_factory(capture, fps, start, end, stride, self.realtime)
+        from src.continuity_idle_close import configure_chain_input_stride
+        configure_chain_input_stride(pipe, stride)
         self.frame_bounds = (fps, start, end, stride)
         self.worker = Thread(target=self._recognize, args=(pipe,), name='recognition', daemon=True)
         self.worker.start()

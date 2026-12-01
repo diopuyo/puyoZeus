@@ -1,0 +1,18 @@
+{
+  "format": "b3_ensemble_v1",
+  "aggregate": "mean_logit",
+  "members": [
+    {
+      "name": "ref_s1003.joblib",
+      "sha256": "179ccc057fb8bb9561e15292313b4c11f63a61fd14d51c2afb87570eed4eb235"
+    },
+    {
+      "name": "ref_s1004.joblib",
+      "sha256": "072992eeb93c27a5ec52e265b038fa6887453c26eb726aea34674debe2079d1d"
+    },
+    {
+      "name": "ref_s1005.joblib",
+      "sha256": "77aca0b09af9a3f8d48bffcf343988cadd3fdf1b0d46063eac9e753c3283d71e"
+    }
+  ]
+}
