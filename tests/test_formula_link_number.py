@@ -28,3 +28,11 @@ def test_link_count_floors_missed_first_step() -> None:
     assert link_count([step(40, 64)]) == 5
     assert link_count([step(100, 15), step(80, 40)]) == 2   # 決まらない段だけなら数えた数
     assert link_count([]) == 0
+
+
+def test_multiple_groups_only_supply_an_unambiguous_link() -> None:
+    assert implied_link(100, 15, allow_multiple_groups=True) == 2
+    assert implied_link(120, 8, allow_multiple_groups=True) is None
+    assert implied_link(90, 7, allow_multiple_groups=True) is None
+    assert link_count([step(100, 15)], allow_multiple_groups=True) == 2
+    assert link_count([step(100, 15)]) == 1

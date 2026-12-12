@@ -1298,7 +1298,7 @@ def frame_obs_from_record(rec: dict, placed_sides: Sequence[str] = ()) -> FrameO
             SideObs(
                 score=s.get("score"), state=s.get("state"),
                 formula_step=_formula_from_record(s.get("formula_step")),
-                tsumo_count=s.get("tsumo_count"),
+                tsumo_count=s.get("placement_total", s.get("tsumo_count")),
                 next_slide=bool(s.get("next_slide_motion")),
                 placed=s.get("side") in placed_sides,
                 board_sig=sig, ojama_cells=cells, dead=dead,

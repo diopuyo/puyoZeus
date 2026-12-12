@@ -348,6 +348,9 @@ class ScoreOcr:
 
     DIGIT_COUNT: int = DIGIT_COUNT
 
+    # 入力確認専用の読取器では、公表値を作るための再読を行わない。
+    allow_score_retry: bool = True
+
     def __init__(
         self,
         templates: dict[int, np.ndarray] | None = None,

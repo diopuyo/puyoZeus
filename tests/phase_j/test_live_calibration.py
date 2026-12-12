@@ -110,6 +110,18 @@ def test_warmup_removes_all_old_probabilities(phase: str, message: str) -> None:
     assert 'display_layers' not in snapshot.evaluations and 'counter_search' not in snapshot.evaluations
 
 
+@pytest.mark.parametrize('phase,progress', [('score_unconfirmed_after_hold', 99), ('future_phase', 100)])
+def test_unconfirmed_input_is_published_as_verifying(phase: str, progress: int) -> None:
+    data = dict(row(), input_calibration=dict(phase=phase, progress=progress))
+    snapshot = result_snapshot(initial_snapshot(ASSETS), data, 2, 1, 1)
+    assert validate_snapshot(snapshot).is_valid
+    assert snapshot.display['status'] == 'hold'
+    assert snapshot.display['input_status'] == 'verifying'
+    assert snapshot.display['message'] == '入力確認中'
+    assert snapshot.evaluations['practical']['p1_win_probability'] is None
+    assert snapshot.runtime['status'] == 'healthy'
+
+
 @pytest.mark.parametrize('phase,progress', [('calibrating', 42), ('ready', 99), ('invalid', 0)])
 def test_validator_rejects_inconsistent_warmup(phase: str, progress: int) -> None:
     data = result_snapshot(initial_snapshot(ASSETS), row(), 2, 1, None).to_mapping()
@@ -226,3 +238,23 @@ def test_ready_transition_resets_only_corrected_history(tmp_path: Path, correcti
     assert session.update(1, 0, None) == 'result'
     assert session.publishing_ready != correction and pipe.reset.call_count == int(correction)
     assert pipe._online_hsv_injected_colors == {2, 3, 4, 5}
+
+
+@pytest.mark.parametrize("returning, scores, expected", [
+    (True, (None, 0), False), (True, (0, 0), True), (False, (None, 0), True)])
+def test_file_hold_decided_before_saver(tmp_path: Path, returning: bool,
+                                        scores: tuple, expected: bool) -> None:
+    result = SimpleNamespace(p1=SimpleNamespace(score=scores[0]), p2=SimpleNamespace(score=scores[1]))
+    hsv = SimpleNamespace(_ranges={})
+    pipe = SimpleNamespace(reset=Mock(), update=Mock(return_value=result), _online_hsv=None,
+                           _reader=SimpleNamespace(_classifier=SimpleNamespace(_hsv=hsv)))
+    session = DeviceSession(pipe, tmp_path, 1, Queue())
+    session.file_resuming = returning
+    session.warmup = SimpleNamespace(ready=True, verification_only=True,
+                                     observe=lambda *_: dict(phase='ready'),
+                                     status=lambda phase: dict(phase=phase),
+                                     calibrator=SimpleNamespace(is_ready=lambda _: True))
+    assert session.update(1, 0, None) is result
+    assert session.publishing_ready == expected
+    if not expected:
+        assert session.last_status['phase'] == 'score_unconfirmed_after_hold'

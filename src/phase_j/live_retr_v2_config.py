@@ -49,3 +49,14 @@ def configure_child(settings: dict) -> None:
     for name, _, env in FLAGS:
         value = validate(settings.get(name, False), settings.get('retr', False), f'live_24h_{name}')
         os.environ[env] = str(int(value))
+
+
+def configure_retr_worker(settings: dict) -> None:
+    """同じ配信設定を、EX と全入力の返し計算に引き継ぐ。"""
+    from .live_24h_config import validate_retr_second
+    second = validate_retr_second(settings.get('retr_second', False), settings.get('retr', False))
+    os.environ['PUYO_RETR_SECOND'] = str(int(second))
+    configure_child(settings)
+    os.environ['PUYO_EX_RETR'] = '1' if settings.get('retr', False) else '0'
+    os.environ['PUYO_EX_XC'] = '1' if settings.get('xc', False) else '0'
+    os.environ['PUYO_RETR_H_FORECAST'] = '1' if settings.get('retr_h_forecast', False) else '0'

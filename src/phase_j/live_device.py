@@ -11,7 +11,8 @@ from typing import Any, Callable, Iterator
 
 import cv2
 import numpy as np
-from src.production_config import FAST_FIRST_JUDGMENT_DEFAULT, LIVE_VERIFY_ASYNC_DEFAULT
+from src.production_config import (FAST_FIRST_JUDGMENT_DEFAULT, LIVE_REBASE_SCENE_AFTER_LOSS_ENV,
+                                   LIVE_VERIFY_ASYNC_DEFAULT)
 from src.live_speed_c import enabled as c_enabled
 
 from .dshow_color import (COLOR_CORRECTION_MODES, DEFAULT_COLOR_CORRECTION, correct_601_as_709,
@@ -99,6 +100,7 @@ class PuyoScreenVerifier:
     _record_failure = False
     _entry_alignment = None
     _allow_single_score = False
+    _recover_shifted_score = False
     failure: split.VerifyFailure | None = None
 
     def __init__(self, relaxed: bool = False, check_feedback: bool = True, *,
@@ -108,6 +110,7 @@ class PuyoScreenVerifier:
         from src.score_ocr import ScoreOcr
         self.grid = BoardGridDetector()
         self.score = ScoreOcr.load_default()
+        self.score.allow_score_retry = False
         from src.production_config import LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT
         if allow_entry_alignment and os.getenv(
                 'PUYO_LIVE_ENTRY_SCORE_ALIGNMENT', str(int(LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT))) == '1':
@@ -116,6 +119,8 @@ class PuyoScreenVerifier:
         self.regions = (DEFAULT_P1_REGION, DEFAULT_P2_REGION)
         self.relaxed = relaxed
         self._allow_single_score = relaxed and os.getenv('PUYO_LIVE_SINGLE_SCORE_WITH_BOARDS', '0') == '1'
+        from .live_chain_regen import enabled as chain_regen_enabled
+        self._recover_shifted_score = relaxed and allow_entry_alignment and chain_regen_enabled()
         self.check_feedback = check_feedback
         self._record_failure = split.enabled() or result_animation_enabled()
 
@@ -149,8 +154,24 @@ class PuyoScreenVerifier:
             if value is not None:
                 reasons.side_detail('score', passed=True, ocr_ok=True, value=value, formula_valid=formula)
                 return True
+        if not passed and self._recover_shifted_score and self._shifted_score_ok(image, side):
+            return True
         reasons.side_detail('score', passed=passed, ocr_ok=False, value=None, formula_valid=formula)
         return passed
+
+    def _shifted_score_ok(self, image: np.ndarray, side: str) -> bool:
+        from .live_score_box import nearby_formula, nearby_score
+        offset = self.score._region_offsets[side]
+        if self._entry_alignment is not None:
+            offset = self._entry_alignment.offsets.get(side, offset)
+        terms = nearby_formula(self.score, image, side, offset)
+        if terms is not None:
+            reasons.side_detail('score', passed=True, ocr_ok=False, value=None, formula_valid=True)
+            return True
+        value = nearby_score(self.score, image, side, offset)
+        if value is not None:
+            reasons.side_detail('score', passed=True, ocr_ok=True, value=value, formula_valid=False)
+        return value is not None
 
     def __call__(self, image: np.ndarray) -> bool:
         from .distribution_input import has_feedback
@@ -253,12 +274,41 @@ def border_coverage(lines: list[tuple], axis: int, span: int, target: int) -> fl
     return covered/span
 
 
+class _SynchronousScreen:
+    """同期検証の定期判定と、元位置の公開に使う現在の画面判定を持つ。"""
+
+    def __init__(self, verifier: Any, judge: Callable[[bool, bool, int], tuple[bool, int]]) -> None:
+        self.verifier, self.judge = verifier, judge
+        self.last_verify = float('-inf')
+        self.passed = self.verified = False
+        self.fail_streak = self.generation = 0
+        self.fast_retry = entry.enabled()
+
+    def update(self, image: Any, size: Any, captured: float, ready: bool) -> tuple[bool, int]:
+        if not ready:
+            self.generation += 1
+            self.verified, self.fail_streak = False, 0
+            self.last_verify = float('-inf')
+        elif captured-self.last_verify >= entry.verification_period(self.verified, VERIFY_PERIOD_SEC, self.fast_retry):
+            self.passed = self.check_current(image, captured, size)
+            self.verified, self.fail_streak = self.judge(self.passed, self.verified, self.fail_streak)
+            self.last_verify = captured
+        return self.verified, self.fail_streak
+
+    def check_current(self, image: Any, captured: float, size: Any) -> bool:
+        if self.last_verify == captured:
+            return self.passed
+        return timing.measure('screen_verify', check_screen, 'screen_verify', verify_screen,
+                              self.verifier, image, captured, size, self.generation)
+
+
 class DirectShowSource(FrameSource):
     """名前だけでは検索しない。未確認映像は認識へ一枚も渡さない。"""
 
     # live_verify_soft_hold が ON のときだけ、保留の入力診断へ失敗の種別を足す (OFF の診断は従来と同じ)。
     _split_diagnostics = False
     _result_animation_enabled = False
+    _chain_regen_enabled = False
     result_animation_sample: tuple[np.ndarray, float] | None = None
 
     def __init__(self, config: DeviceConfig, duration: float,
@@ -275,12 +325,25 @@ class DirectShowSource(FrameSource):
         self.on_format_change: Callable[[], None] | None = None
         self.on_match_end_hold: Callable[[Any, float], None] | None = None
         self._match_end_hold_verifier: PuyoScreenVerifier | None = None
+        self._scene_alignment = None
+        self._scene_unconfirmed = False
+        self._rebase_scene_after_loss = os.getenv(LIVE_REBASE_SCENE_AFTER_LOSS_ENV, '0') == '1'
+        self._scene_loss_at: float | None = None
+        use_next = os.getenv('PUYO_LIVE_SCENE_ALIGNMENT', '0') == '1'
+        use_edge = os.getenv('PUYO_LIVE_BOARD_EDGE_ALIGNMENT', '0') == '1'
+        self._wait_scene_ocr = os.getenv('PUYO_MATCH_SCORE_ALIGNMENT', '0') == '1'
+        if use_next or use_edge:
+            from .live_scene_tracking import SceneTracking
+            self._scene_alignment = SceneTracking(use_next, use_edge)
         self._source_size: tuple[int, int] | None = None
         self._correct_color = False  # 開いた機器のサブタイプ確定後に __iter__ が決める
         from .live_color_buffer import configured_corrector
         self._color_corrector = configured_corrector()
         self.input_diagnostics: dict[str, Any] = {}
         self._result_animation_enabled = result_animation_enabled()
+        from .live_chain_regen import enabled as chain_regen_enabled
+        self._chain_regen_enabled = chain_regen_enabled()
+        self.chain_regen_sample: tuple[Any, float] | None = None
         self._split_diagnostics = split.enabled() or self._result_animation_enabled
         from .live_degrade import EventPriority
         self.event_priority = EventPriority()
@@ -409,6 +472,8 @@ class DirectShowSource(FrameSource):
         """正規化前の形式変更を通知する。画面検証と強制境界の条件は変更しない。"""
         if self._source_size is not None and size != self._source_size and self.on_format_change:
             self.on_format_change()
+        if self._source_size is not None and size != self._source_size and self._scene_alignment is not None:
+            self._scene_alignment = self._scene_alignment.for_new_format()
         self._source_size = size
 
     def _screen_state(self, verifier: Any) -> Any:
@@ -437,12 +502,35 @@ class DirectShowSource(FrameSource):
                                                     self._read_ok, captured)
         return ready, self._maintain(capture, origin, captured, frozen_due)
 
+    def _align_input(self, image: Any, captured: float, ready: bool
+                     ) -> tuple[Any, tuple[bool, bool], bool]:
+        tracking = self._scene_alignment
+        self._scene_unconfirmed = False
+        if tracking is None:
+            return image, (True, True), False
+        if not ready:
+            tracking.reset_near_confirmation()
+            return image, (True, True), False
+        aligned = tracking.normalize(image, captured)
+        self._scene_unconfirmed = aligned is None
+        return image if aligned is None else aligned, tracking.visible, tracking.native_screen_fallback
+
+    def _publication_sides(self, visible: tuple[bool, bool], partial: bool, fallback: bool,
+                           verified: bool, screen: Any, image: Any, captured: float,
+                           size: Any) -> tuple[bool, tuple[bool, bool]]:
+        if not fallback:
+            return verified or partial, visible
+        # 片側が元位置と分かっていれば通常の画面検証でよい。
+        # 両側の照合が外れた直後は、切り替わる前の画面の検証を使い回さない。
+        if verified and (partial or screen.check_current(image, captured, size)):
+            self._scene_unconfirmed = False
+            return True, (True, True)
+        return partial, visible
+
     def _frames(self, heartbeat: Any = None) -> Iterator[CapturedFrame]:
         capture = self._capture()
-        origin, last_verify, verified = self.clock(), float('-inf'), False
-        entry_fast_retry = entry.enabled()
-        fail_streak = 0  # 検証済み状態での連続不合格回数 (verify_fail_streak 未満なら許容)
-        screen_generation = 0
+        origin = self.clock()
+        verified, fail_streak = False, 0
         if self._buffered_capture:
             capture.origin, capture.duration = origin, self.duration
         continuity = FrameContinuity(VERIFY_PERIOD_SEC)
@@ -452,36 +540,37 @@ class DirectShowSource(FrameSource):
                 relaxed=self.config.relaxed_verify, check_feedback=False))
             self.entry_score_alignment = getattr(getattr(verifier, 'base', verifier), '_entry_alignment', None)
             self.screen_verifier = verifier
+            with_scene_corners = getattr(verifier, 'with_scene_corners', None)
             async_screen = self._screen_state(verifier)
+            screen = async_screen or _SynchronousScreen(verifier, self._judge)
             self._configure(capture)
             while self.clock()-origin < self.duration:
                 if heartbeat is not None:
                     heartbeat.beat()
                 captured, normalized, size = self._read(capture)
                 transport_ready, capture = self._transport(capture, origin, captured, normalized, size, continuity)
-                if async_screen is not None:
-                    verified, fail_streak = self._async_check(async_screen, normalized, size,
-                                                              captured, transport_ready)
-                elif not transport_ready:
-                    screen_generation += 1
-                    verified, fail_streak = False, 0
-                    last_verify = float('-inf')
-                elif captured-last_verify >= entry.verification_period(verified, VERIFY_PERIOD_SEC, entry_fast_retry):
-                    passed = timing.measure('screen_verify', check_screen, 'screen_verify', verify_screen, verifier, normalized,
-                                            captured, size, screen_generation)
-                    verified, fail_streak = self._judge(passed, verified, fail_streak)
-                    last_verify = captured
-                held = self._hold_input(verified, transport_ready, normalized, captured,
+                original = normalized
+                normalized, visible, fallback = self._align_input(normalized, captured, transport_ready)
+                check_image = with_scene_corners(normalized, original) if with_scene_corners else normalized
+                partial = transport_ready and sum(visible) == 1
+                if not partial or fallback:
+                    verified, fail_streak = (self._async_check(screen, check_image, size, captured, transport_ready)
+                        if async_screen is not None else screen.update(check_image, size, captured, transport_ready))
+                publish, visible = self._publication_sides(visible, partial, fallback, verified, screen,
+                                                           check_image, captured, size)
+                held = self._hold_input(publish, transport_ready, normalized, captured,
                                         continuity, fail_streak, async_screen or verifier)
                 if self._assist:
                     guard = self._input_guard
                     self._assist.observe(guard.reason, not held and transport_ready, time.monotonic(), guard.repeated_sec)
                 if held:
                     continue
+                if self._scene_alignment is not None and not self._wait_scene_ocr and not self._scene_alignment.reference:
+                    self._scene_alignment.establish(normalized)
                 elapsed = captured-origin
                 yield CapturedFrame(round(elapsed*RECOGNITION_HZ), elapsed,
                                     captured, self.clock(), normalized,
-                                    dropped_before=getattr(capture, 'dropped_before', 0), source_size=size)
+                                    dropped_before=getattr(capture, 'dropped_before', 0), source_size=size, visible_sides=visible)
                 self.sleep(max(0.0, captured+1/RECOGNITION_HZ-self.clock()))
         finally:
             self._close_feedback()
@@ -497,12 +586,38 @@ class DirectShowSource(FrameSource):
             if async_screen is not None:
                 async_screen.close()
 
+    def _refresh_scene_reference(self, publishable: bool, transport_ready: bool, captured: float) -> None:
+        """入力が続く長い画面切替を境に、次の画面で盤位置を取り直す。"""
+        tracking = self._scene_alignment
+        if publishable or not transport_ready or tracking is None or not tracking.reference:
+            self._scene_loss_at = None
+        elif self._scene_loss_at is None:
+            self._scene_loss_at = captured
+        elif captured - self._scene_loss_at >= split.SOFT_HOLD_MAX_SEC:
+            self._scene_alignment = tracking.for_new_format()
+            self._scene_loss_at = None
+
     def _hold_input(self, verified: bool, ready: bool, image: Any, captured: float,
                     continuity: FrameContinuity, streak: int, verifier: Any) -> bool:
         """画面として合格しても、映り込みがあれば保留を通知する。"""
+        if getattr(self, '_rebase_scene_after_loss', False):
+            self._refresh_scene_reference(verified, ready, captured)
         if not check_screen('feedback_result', self._feedback_result, captured):
             self._close_feedback()
         if image is not None and self._feedback_hold():
+            return True
+        if verified and getattr(self, '_scene_unconfirmed', False):
+            # 位置の未確定は入力断ではない。画面検証器の時計はそのまま進める。
+            self.input_diagnostics = dict(transport_ready=ready, scene_alignment_hold=True)
+            try:
+                if self.on_status:
+                    self.on_status('verifying')
+                else:
+                    self.on_hold()
+            finally:
+                self._scene_unconfirmed = False
+            timing.finish(held=True, input_diagnostics=self.input_diagnostics)
+            self.sleep(READ_RETRY_SEC)
             return True
         if verified:
             return False
@@ -511,11 +626,15 @@ class DirectShowSource(FrameSource):
         reason = self._input_guard.reason if self._input_guard.display else None
         if self._result_animation_enabled and ready and image is not None:
             self.result_animation_sample = (image, captured)
+        if self._chain_regen_enabled and ready and image is not None:
+            self.chain_regen_sample = (image, captured)
         try:
             self._screen_hold(ready, image, continuity, streak, verifier, reason)
         finally:
             if self._result_animation_enabled:
                 self.result_animation_sample = None
+            if self._chain_regen_enabled:
+                self.chain_regen_sample = None
         return True
 
     def _feed_match_end_hold(self, image: Any, captured: float, ready: bool) -> None:

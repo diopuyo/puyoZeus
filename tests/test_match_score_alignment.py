@@ -128,3 +128,20 @@ def test_entry_hint_is_verified_again_after_input_changes() -> None:
     reader.target = dict.fromkeys(SIDES, (0, 0))
     sample(align, 20)
     assert align.offsets == reader.target and reader.calls == 18
+
+def test_scene_offsets_survive_reset_and_allow_new_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FORMULA_ALIGNMENT_ENV, '1')
+    reader = Reader()
+    alignment = MatchScoreAlignment(reader)
+    reader._mult_template_gray = None
+    alignment.set_scene_offsets({'1P': (-1, -1), '2P': (0, -2)})
+    assert reader._region_offsets == alignment.scene_offsets
+    alignment.reset()
+    assert reader._region_offsets == alignment.scene_offsets
+    assert all(alignment.side_ready(side) for side in SIDES)
+    sample(alignment, 10., ticks=9)
+    assert reader._region_offsets == reader.target
+    alignment.set_scene_offsets({})
+    alignment.reset()
+    assert not any(alignment.side_ready(side) for side in SIDES)
+    assert reader._region_offsets == dict.fromkeys(SIDES, (0, 0))

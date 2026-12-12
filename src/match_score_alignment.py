@@ -34,21 +34,35 @@ class MatchScoreAlignment:
         self.original = dict(ocr._region_offsets)
         self.use_formula = os.environ.get(FORMULA_ALIGNMENT_ENV, '0') == '1'
         self.entry_offsets: dict[Side, tuple[int, int]] = {}
+        self.scene_offsets: dict[Side, tuple[int, int]] = {}
         self.reset()
 
     def reset(self) -> None:
         self.start: float | None = None
         self.last_sample = float('-inf')
         self.next_side = 0
-        self.offsets = self.original.copy()
-        self.ocr._region_offsets.update(self.original)
+        self.offsets = {**self.original, **self.scene_offsets}
+        self.ocr._region_offsets.update(self.offsets)
         self.counts = dict.fromkeys(SIDES, 0)
         self.samples: dict[Side, deque[np.ndarray]] = {s: deque(maxlen=REQUIRED_SAMPLES) for s in SIDES}
         self.formula_votes: dict[Side, deque[tuple[int, int]]] = {
             s: deque(maxlen=REQUIRED_SAMPLES) for s in SIDES}
         self.last_formula_sample = float('-inf')
 
+    def set_scene_offsets(self, offsets: dict[Side, tuple[int, int]]) -> None:
+        """同じ映像座標に戻した入力でだけ、再学習まで前回の確定位置を使う。"""
+        if offsets == self.scene_offsets:
+            return
+        self.scene_offsets = offsets.copy()
+        for side in SIDES:
+            if not self._sample_ready(side):
+                value = offsets.get(side, self.original[side])
+                self.offsets[side] = self.ocr._region_offsets[side] = value
+
     def side_ready(self, side: Side) -> bool:
+        return side in self.scene_offsets or self._sample_ready(side)
+
+    def _sample_ready(self, side: Side) -> bool:
         return self.counts[side] == REQUIRED_SAMPLES or self.side_formula_ready(side)
 
     def side_formula_ready(self, side: Side) -> bool:
@@ -71,7 +85,7 @@ class MatchScoreAlignment:
         for _ in SIDES:
             side = SIDES[self.next_side]
             self.next_side = 1-self.next_side
-            if not self.side_ready(side):
+            if not self._sample_ready(side):
                 self.last_sample = now
                 self._sample(frame, side)
                 break
@@ -89,7 +103,7 @@ class MatchScoreAlignment:
             return
         self.samples[side].append(scores)
         self.counts[side] = len(self.samples[side])
-        if self.side_ready(side):
+        if self._sample_ready(side):
             mean = np.mean(self.samples[side], axis=0)
             best = int(mean.argmax())
             if mean[best] < MIN_MEAN:

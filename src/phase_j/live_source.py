@@ -26,6 +26,7 @@ class CapturedFrame:
     image: np.ndarray
     dropped_before: int = 0
     source_size: tuple[int, int] | None = None
+    visible_sides: tuple[bool, bool] = (True, True)
 
 
 class FrameSource(ABC):

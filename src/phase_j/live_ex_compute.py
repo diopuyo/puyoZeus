@@ -8,6 +8,7 @@ from ._live_ex_frozen.src.dl1k_engine import (
     MS, ExEngine, add_retr, classify_error, proof_of, retr_enabled, search_of,
 )
 from ._live_ex_frozen.src.dl1k_xc import blank, compute_xc, xc_enabled
+from .live_ex_origin import value_chain_scope
 
 STAGES = ('projection', 'retr', 'xc', 'proof', 'search')
 RETR_DIAG_KEYS = ('I', 'I_pred', 'fire_back', 'fc_id', 'fc_total_o', 'fc_total_s',
@@ -54,24 +55,25 @@ def compute(engine: ExEngine) -> dict:
     times = dict.fromkeys(STAGES, 0.0)
     result = dict(output=None, reason=None, observed_scores=None, proof=None, failure=None)
     try:
-        if xc_enabled() and not retr_enabled():
-            raise ValueError('live_24h_xcにはlive_24h_retrが必要です')
-        value = timed(times, 'projection', engine.projection)
-        if getattr(engine, 'ex_speed', False) and retr_enabled():
-            from .live_ex_speed import parallel
-            if parallel(engine, value, result, times):
-                result['compute_ms'] = (perf_counter() - started) * MS
-                result['compute_ms_by_stage'] = times
-                return result
-        if retr_enabled():
-            engine.retr_diag = [None, None]
-            timed(times, 'retr', add_retr, engine, value, result)
-            retr_details(engine, value, result)
-        if xc_enabled():
-            timed(times, 'xc', add_xc, engine, result)
-        result['proof'] = timed(times, 'proof', proof_of, engine, value)
-        result['output'], result['reason'], result['observed_scores'] = timed(
-            times, 'search', search_of, engine, value)
+        with value_chain_scope(engine):
+            if xc_enabled() and not retr_enabled():
+                raise ValueError('live_24h_xcにはlive_24h_retrが必要です')
+            value = timed(times, 'projection', engine.projection)
+            if getattr(engine, 'ex_speed', False) and retr_enabled():
+                from .live_ex_speed import parallel
+                if parallel(engine, value, result, times):
+                    result['compute_ms'] = (perf_counter() - started) * MS
+                    result['compute_ms_by_stage'] = times
+                    return result
+            if retr_enabled():
+                engine.retr_diag = [None, None]
+                timed(times, 'retr', add_retr, engine, value, result)
+                retr_details(engine, value, result)
+            if xc_enabled():
+                timed(times, 'xc', add_xc, engine, result)
+            result['proof'] = timed(times, 'proof', proof_of, engine, value)
+            result['output'], result['reason'], result['observed_scores'] = timed(
+                times, 'search', search_of, engine, value)
     except Exception as exc:
         result.update(failure=classify_error(exc), error=repr(exc))
     result['compute_ms'] = (perf_counter() - started) * MS

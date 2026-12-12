@@ -150,13 +150,15 @@ class ObservationCapture:
             self.seen_positive = True
 
     def side(self, side: Any, frame: Any, t: float, snap: Any,
-             scores: Any, count: int) -> dict:
+             scores: Any, count: int | None, placement: tuple[int, bool] | None = None) -> dict:
         name = side.side
         raw = measure('b3_formula', self.ocr.read_formula_side, frame, name)
         displayed = scores.score_1p if name == '1P' else scores.score_2p
         accum = self.accum[name]
         prev, self.prev_count[name] = self.prev_count[name], count
         placed = prev is not None and count is not None and count > prev
+        if placement is not None:
+            placed = placement[1]
         step = accum.update(t, raw, score_displayed=displayed is not None, placed=placed)
         record = None if step is None else dict(asdict(step), erased=step.left // SCORE_FACTOR,
             multiplier=step.right, product=step.product, observed_ordinal=accum.step_count,
@@ -171,30 +173,35 @@ class ObservationCapture:
             tsumo_count=count, next_slide_motion=side.next_slide_motion, landing_diag=side.landing_diag,
             ledger_forecast=getattr(snap, f'forecast_{key}'),
             ledger_dropped=getattr(snap, f'total_dropped_to_{key}'))
+        if placement is not None:
+            result.update(placement_total=placement[0], placement_delta=int(placement[1]))
         from src.chain_continuity import end_enabled
         if end_enabled():
             result.update(next_pair=side.next_pair, dnext_pair=side.dnext_pair)
+            if getattr(side, 'verified_chain_end', None) is not None:
+                result['verified_chain_end'] = side.verified_chain_end
         from src.light_consumption import enabled
         if enabled() and getattr(side, 'light_cell_probs', None) is not None:
             result['light_cell_probs'] = side.light_cell_probs
         return result
 
     def update(self, result: Any, image: Any, fi: int, t: float,
-               counts: tuple[int, int], scores: Any = None) -> tuple[dict, tuple[dict, ...]]:
+               counts: tuple[int | None, int | None], scores: Any = None,
+               placements: tuple[tuple[int, bool], tuple[int, bool]] | None = None) -> tuple[dict, tuple[dict, ...]]:
         scores = measure('b3_score', self.ocr.read, image) if scores is None else scores
         if self.live_boundary:
             self.observe_live_boundary(result, scores, image)
         self.boundary(scores)
         snap = measure('b3_ledger', _drive_ojama_accounting_lean, self.account, *self.states, *self.previous,
-                                           result.p1, result.p2, *counts, t)
+                                           result.p1, result.p2, *counts, t, placements)
         self.previous = (result.p1.state, result.p2.state)
         metadata = None
         if getattr(self, '_warning_async', None) is not None:
             warnings, metadata = measure('b3_warning', self._warning_async.update, image, fi, t)
         else:
             warnings = (None, None) if self.warning is None else measure('b3_warning', self.warning.detect, image)
-        sides = [self.side(s, image, t, snap, scores, count)
-                 for s, count in zip((result.p1, result.p2), counts)]
+        sides = [self.side(s, image, t, snap, scores, count, event)
+                 for s, count, event in zip((result.p1, result.p2), counts, placements or (None, None))]
         from src.light_consumption import annotate_sides
         sides = annotate_sides(self, sides, (result.p1.next_pair, result.p2.next_pair), t, self.game)
         if self.observer.enable_fire_association:

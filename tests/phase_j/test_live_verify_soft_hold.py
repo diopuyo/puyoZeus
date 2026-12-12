@@ -326,9 +326,10 @@ def make_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str, *,
     classifier = SimpleNamespace(_hsv=hsv, predict_proba_and_hsv_grid=Mock(return_value=(None, None)))
     pipe = SimpleNamespace(reset=Mock(), update=Mock(), _online_hsv=None,
                            _reader=SimpleNamespace(_classifier=classifier))
-    pipe.update.return_value = SimpleNamespace(is_match_active=match_active,
-        p1=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board()),
-        p2=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board()))
+    # 配布既定で ON の試合終了の保持 (FinishedMatch) も認識結果の得点と終了の印を読む。
+    pipe.update.return_value = SimpleNamespace(is_match_active=match_active, match_end_locked=False,
+        p1=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board(), score=0),
+        p2=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board(), score=0))
     instance = DeviceSession(pipe, tmp_path/'input.json', 1, Queue())
     instance.switch(DeviceConfig('OBS', 0, fast_first_judgment=fast_first))
     samples(instance.warmup, instance.warmup.target)

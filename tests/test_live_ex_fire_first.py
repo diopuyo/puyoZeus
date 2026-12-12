@@ -7,6 +7,7 @@ import struct
 from collections import deque
 from pathlib import Path
 from queue import Queue
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -56,6 +57,19 @@ def test_new_fight_bypasses_running_old_key(monkeypatch: pytest.MonkeyPatch) -> 
     assert [c.sent[0]['serial'] for c in owner.connections] == [1, 2]
     assert all(owner.running)
     assert owner.counts['fire_bypass'] == 1
+
+
+def test_counter_channel_receives_nonfight_inputs_until_stopped() -> None:
+    inputs: Queue = Queue()
+    stop = Event()
+    packet = {'t': 1.0, 'fight': False}
+    request = dict(packet=packet, epoch=7, serial=10)
+
+    async_ex.submit_counter_input((inputs, stop), request)
+    assert inputs.get_nowait() == (packet, 7, 10)
+    stop.set()
+    async_ex.submit_counter_input((inputs, stop), request)
+    assert inputs.empty()
 
 
 def test_same_key_waits_and_keeps_every_observation(monkeypatch: pytest.MonkeyPatch) -> None:

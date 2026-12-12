@@ -55,11 +55,12 @@ class EventPriority:
         if not self.enabled:
             return
         result = notice.result()
-        critical = self.counts != notice.pipeline.counts
+        counts = getattr(notice.pipeline, 'evaluation_counts', None) or notice.pipeline.counts
+        critical = self.counts != counts
         for side in (result.p1, result.p2):
             state = getattr(side.state, 'name', str(side.state))
             critical |= state != 'STABLE' or bool(side.chain_event) or bool(side.landing_chain_started)
-        self.counts = notice.pipeline.counts
+        self.counts = counts
         if critical:
             self.until = notice.t_sec+EVENT_TAIL_SEC
 

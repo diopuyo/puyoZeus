@@ -27,6 +27,8 @@ DEFAULT_MODEL = Path('models/image_free/digit_student.joblib')
 MODEL_SCHEMA = 2
 SIDES = ('1P', '2P')
 DigitDetail = tuple[int | None, float, tuple[int | None, ...], tuple[float, ...]]
+SCORE_RETRY_SHIFTS = ((-2, 0), (-2, -1), (-1, -1), (0, -1), (-2, -2), (-1, -2), (0, -2))
+SCORE_RETRY_MIN_AGREEMENT = 2
 DARK_DIGIT_MAX = 64
 DARK_DIGIT_PERCENTILE = 80
 RECOVERY_MIN_CONFIDENCE = NCC_AVG_MIN_CONFIDENCE
@@ -353,6 +355,32 @@ class ImageFreeScoreOcr(ScoreOcr):
             labels[start:start + DIGIT_COUNT], confidences[start:start + DIGIT_COUNT])
                 for start in starts]
 
+    def _retry_score_detail(
+        self, frame: np.ndarray, side: str, offset: tuple[int, int], detail: DigitDetail,
+    ) -> DigitDetail:
+        """同じ入力の数字だけを再確認し、配信と連続読取の生得点に返す。"""
+        from src.score_glyph_retry import reread, score_band
+        score, confidence, labels, confs = detail
+        if score is None:
+            if (os.environ.get('PUYO_SCORE_MISSING_RETRY') != '1'
+                    or labels[:2] != (0, 0)):
+                return detail
+            dx, dy = offset
+            offsets = [(dx + x, dy + y) for x, y in SCORE_RETRY_SHIFTS]
+            reads = self.read_side_details_at_offsets(frame, side, offsets)
+            valid = [read for read in reads if read[0] is not None]
+            if len({read[0] for read in valid}) > 1:
+                valid = [read for read in valid if all(original is None or original == alternative
+                         for original, alternative in zip(labels, read[2]))]
+            if len(valid) < SCORE_RETRY_MIN_AGREEMENT or len({read[0] for read in valid}) != 1:
+                return detail
+            score, confidence, labels, confs = max(valid, key=lambda read: read[1])
+        band = score_band(frame, SIDES.index(side), offset)
+        corrected = reread(band, score)
+        if corrected != score:
+            labels = tuple(int(digit) for digit in f"{corrected:0{DIGIT_COUNT}d}")
+        return corrected, confidence, labels, confs
+
     def _read_one_side_detail(
         self, frame: np.ndarray, side: str,
         offset: tuple[int, int] | None = None,
@@ -369,6 +397,11 @@ class ImageFreeScoreOcr(ScoreOcr):
         cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
         labels, confidences = self._predict_digit_cells(cells)
         detail = self._assemble_digits(labels, confidences)
+        if offset is None and self.allow_score_retry and os.environ.get('PUYO_SCORE_GLYPH_RETRY') == '1':
+            dx, dy, scale = align.sides[side].transform if align is not None else (0, 0, 1.0)
+            if scale == 1.0:
+                position = (effective_offset[0] + dx, effective_offset[1] + dy)
+                detail = self._retry_score_detail(frame, side, position, detail)
         if align is not None:
             detail = align.pending_detail(side, detail)
         if align is not None and align.sides[side].transform != (0, 0, 1.0):
@@ -429,12 +462,17 @@ class ImageFreeScoreOcr(ScoreOcr):
         confidence = flat_confidence.reshape(-1, DIGIT_COUNT)
         multiply = self._student['multiply'].predict(data[FORMULA_MULT_CELL_INDEX::DIGIT_COUNT])
         results = []
-        for i in range(len(frames)):
+        retry = self.allow_score_retry and os.environ.get('PUYO_SCORE_GLYPH_RETRY') == '1'
+        for i, frame in enumerate(frames):
+            image = _ensure_1080p(frame) if retry else None
             sides = []
             for side in range(len(SIDES)):
                 index = i * len(SIDES) + side
                 detail = self._assemble_digits(labels[index], confidence[index])
                 side_cells = cells[index*DIGIT_COUNT:(index+1)*DIGIT_COUNT]
+                if image is not None:
+                    detail = self._retry_score_detail(
+                        image, SIDES[side], self._region_offsets[SIDES[side]], detail)
                 formula = self._parse_formula(side_cells, detail, float(multiply[index]))
                 sides.append((detail, formula))
             results.append(sides)
@@ -507,6 +545,9 @@ class ImageFreeScoreOcr(ScoreOcr):
         cells = [_crop_digit_cell(roi, i, side) for i in range(DIGIT_COUNT)]
         detail = (None, 0.0, digit_labels, digit_confs)
         result = self._parse_formula(cells, detail, self._match_mult_cell(roi, side))
+        if os.environ.get('PUYO_FORMULA_PREFIX_RETRY', '0') == '1':
+            from src.formula_prefix_retry import retry_multiplier
+            result = retry_multiplier(self, image, side, result)
         if result.reject_reason == 'formula_combination_implausible':
             result = self._retry_guarded_formula(image, side, result)
         if os.environ.get('PUYO_FORMULA_MISSING_RETRY', '0') == '1':

@@ -214,7 +214,7 @@ class IndicatorV2Value:
 # ============================
 
 
-def tsumo_count_rate(tsumo_count: int) -> IndicatorV2Value:
+def tsumo_count_rate(tsumo_count: int | None) -> IndicatorV2Value:
     """I-1 手数。RecognitionPipeline.tsumo_count(side) の値を /NORM で正規化。
 
     Args:
@@ -223,6 +223,8 @@ def tsumo_count_rate(tsumo_count: int) -> IndicatorV2Value:
     Returns:
         IndicatorV2Value: score=手数/NORM_TSUMO_COUNT, raw=手数。
     """
+    if tsumo_count is None:
+        return IndicatorV2Value(score=float("nan"), raw=float("nan"))
     raw = float(max(0, tsumo_count))
     return IndicatorV2Value(score=_clamp01(raw / NORM_TSUMO_COUNT), raw=raw)
 

@@ -210,10 +210,11 @@ def test_session_wiring_only_with_both_flags(flag: str, pair_mode: bool, tmp_pat
 
 
 @pytest.mark.parametrize('phase', ['verifying', 'overlay_feedback', 'no_puyo_screen'])
-def test_rejected_hold_keeps_legacy_reset(phase: str) -> None:
-    session = object.__new__(DeviceSession)
+def test_rejected_hold_keeps_legacy_reset(phase: str, tmp_path: Path) -> None:
+    pipe = SimpleNamespace(_reader=SimpleNamespace(_classifier=SimpleNamespace(
+        _hsv=SimpleNamespace(_ranges={}))), _online_hsv=None)
+    session = DeviceSession(pipe, tmp_path/'input.json', 1, Mock())
     session._match_end_hold_eligible = False
-    session._held = False
     session.warmup = SimpleNamespace(ready=True, progress=1,
         device=SimpleNamespace(fast_first_judgment=False), status=lambda value: dict(phase=value))
     session.switch, session.emit = Mock(), Mock()

@@ -109,6 +109,7 @@ class ExchangeEventTracker:
         self._static_probability: float | None = None
         self._last_activity_sec = 0.0
         self._chain_aliases: dict[int, int] = {}
+        self._verified_ends: dict[str, float] = {}
         self._provisional_key: tuple | None = None
         self._frame_pending = False
         self._pending_s1 = False
@@ -139,6 +140,7 @@ class ExchangeEventTracker:
         self._static_probability = None
         self._last_activity_sec = t_sec
         self._chain_aliases.clear()
+        self._verified_ends.clear()
         self._provisional_key = None
         self._pending_s1 = False
 
@@ -172,6 +174,11 @@ class ExchangeEventTracker:
             return
         fresh = [(side, trigger) for side, trigger in zip(SIDE_LABELS, triggers)
                  if trigger is not None and (self._game_idx, side, trigger) not in self._seen]
+        if self._verified_ends:
+            admitted = {side for side, trigger in zip(SIDE_LABELS, triggers)
+                        if self._admit_after_verified_end(side, trigger)}
+            fresh = [(side, trigger) for side, trigger in fresh if side in admitted]
+            observations = tuple(o for o in observations if o.side in admitted)
         if not fresh and not observations:
             return
         for side, trigger in fresh:
@@ -200,6 +207,16 @@ class ExchangeEventTracker:
         self._record_triggers(fresh, t_sec)
         if not started and len(self.current.chains) > count_before:
             self._refresh_firing(static, prefire_sides, t_sec)
+
+    def _admit_after_verified_end(self, side: str, trigger: float | None) -> bool:
+        boundary = self._verified_ends.get(side)
+        if boundary is None:
+            return True
+        if trigger is None or trigger <= boundary:
+            return False  # 終了より前に始まった式を次の連鎖へ混ぜない。
+        self.resolver.close_at_verified_end(side, boundary)
+        self._verified_ends.pop(side)
+        return True
 
     def _record_triggers(self, fresh: list, t_sec: float) -> None:
         """観測種別のない互換APIでも、新しい連鎖だけを登録する。"""
@@ -355,6 +372,8 @@ class ExchangeEventTracker:
         chain = self.latest_chain(side)
         if chain is None or (chain.end_signal_sec is not None and chain.post_end_drop_sec is not None):
             return
+        if side in self._verified_ends:
+            return
         self._last_activity_sec = t_sec
         if chain is not None:
             chain.last_activity_sec = t_sec
@@ -367,14 +386,24 @@ class ExchangeEventTracker:
             return None
         return next((c for c in reversed(self.current.chains) if c.side == side), None)
 
-    def end(self, side: str, t_sec: float, reason: str) -> None:
+    def end(self, side: str, t_sec: float, reason: str, verified: bool = False) -> None:
         """終了合図だけではS3に進めず、resolverを確定待ちにする。"""
         chain = self.latest_chain(side)
-        if chain is None or chain.end_signal_sec is not None:
+        if chain is None:
+            return
+        if verified:
+            self._verified_ends.setdefault(side, t_sec)
+        if chain.end_signal_sec is not None:
+            if verified:
+                if not chain.end_signals:
+                    chain.end_signals.append(dict(t_sec=chain.end_signal_sec, reason=chain.end_reason))
+                chain.end_signals[-1].setdefault('verified_sec', t_sec)
             return
         chain.end_signal_sec, chain.end_reason = t_sec, reason
         self._last_activity_sec = t_sec
         chain.end_signals.append(dict(t_sec=t_sec, reason=reason))
+        if verified:
+            chain.end_signals[-1]['verified_sec'] = t_sec
         self.resolver.push(ChainObservation(side, t_sec, ObservationKind.CHAIN_END_SIGNAL))
 
     def finalize(self, side: str, t_sec: float, score_delta: float) -> None:

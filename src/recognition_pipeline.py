@@ -38,6 +38,11 @@ from src.row1_guard import Row1Guard
 from src.hidden_row_inferrer import infer_hidden_row
 from src.probabilistic_board import ProbabilisticBoard
 from src import spawn_slide_clear as _spawn_clear
+from src import board_persist_adopt
+from src.board_persist_turn import PersistTurn
+from src.production_config import TSUMO_COUNT_FROM_NEXT_DEFAULT, TSUMO_COUNT_FROM_NEXT_ENV
+from src.tsumo_count_next import PreviewCount
+from src.settled_tsumo_count import ENV as LIVE_SETTLED_TSUMO_COUNT_ENV, SettledTsumoCount
 from src.board_state_machine import (
     BoardState,
     BoardStateMachine,
@@ -545,6 +550,8 @@ class SideResult:
     light_observation: dict | None = None
     # 光対策ON時だけ、下限予測専用に生確率を渡す。既存の位置引数順を保つ。
     light_cell_probs: list | None = None
+    # コマ落ち後に物理的な終了を確認した側だけ理由を渡す。
+    verified_chain_end: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2164,6 +2171,10 @@ class RecognitionPipeline:
         # constraint_valid: True なら制約適用、 False なら無効 (連鎖後/おじゃま後)
         from collections import Counter as _Counter, deque as _deque
         # サイクル66: 累積確定 tsumo (= TSUMO_FALL→STABLE 後に commit)
+        self._persist_turn: PersistTurn | None = None
+        use_preview = os.environ.get(TSUMO_COUNT_FROM_NEXT_ENV, str(int(TSUMO_COUNT_FROM_NEXT_DEFAULT)))
+        self._preview_count = PreviewCount() if use_preview == "1" else None
+        self._settled_tsumo = SettledTsumoCount() if os.environ.get(LIVE_SETTLED_TSUMO_COUNT_ENV) == '1' else None
         self._tsumo_count_1p: _Counter = _Counter()
         self._tsumo_count_2p: _Counter = _Counter()
         # マージンタイム逓減の起点 (2026-08-09 user伝授)。
@@ -2242,8 +2253,9 @@ class RecognitionPipeline:
         # TsumoPhaseDetector の TSUMO_FALL → STABLE 遷移を補強。
         # 実物の境界が来るまで同一連鎖を保持する試作。配信既定は変更しない。
         self._chain_continuity = os.environ.get("PUYO_CHAIN_CONTINUITY", "0") == "1"
-        from src.chain_start_board import ChainStartBoard
+        from src.chain_start_board import ChainStartBoard, prefire_on_drop_enabled
         self._continuity_boards = {side: ChainStartBoard() for side in ("1P", "2P")} if self._chain_continuity else {}
+        self._prefire_board_on_drop = self._chain_continuity and prefire_on_drop_enabled()
         # W72 (11/22): 連鎖をつなぐ旗の時だけ、同じ確定盤からの盤の計算による早出しを二度出さない
         from src.same_board_refire_guard import SameBoardRefireGuard
         self._same_board_refire = SameBoardRefireGuard() if self._chain_continuity else None
@@ -2254,6 +2266,11 @@ class RecognitionPipeline:
         from src.continuity_idle_close import ChainIdleClose, DROP_ENV, idle_close_sec, match_end_close_enabled
         _idle_close = ChainIdleClose(idle_close_sec(), match_end_close_enabled(), os.environ.get(DROP_ENV) == "1")
         self._chain_idle_close = _idle_close if self._chain_continuity and _idle_close.enabled else None
+        from src.continuity_queue_close import ChainQueueClose, enabled as queue_close_enabled, record_end_enabled
+        self._relay_chain_end = self._chain_continuity and record_end_enabled()
+        use_queue_close = self._chain_continuity and queue_close_enabled()
+        self._chain_queue_close = (ChainQueueClose(check_queue=use_queue_close)
+                                   if use_queue_close or self._relay_chain_end else None)
         from src.continuity_ojama_reopen import OjamaCloseReopen
         self._ojama_reopen = OjamaCloseReopen() if self._chain_continuity else None
         self._chain_end_ojama_signal = self._chain_continuity or os.environ.get("PUYO_CHAIN_END_OJAMA_SIGNAL", "0") == "1"
@@ -4216,6 +4233,9 @@ class RecognitionPipeline:
         if not fire:
             return None
         committed = pending.popleft()
+        settled = getattr(self, '_settled_tsumo', None)
+        if settled is not None:
+            settled.settled(side, time_sec, committed)
         counter = self._tsumo_count_1p if side == "1P" else self._tsumo_count_2p
         counter[committed[0]] += 1
         counter[committed[1]] += 1
@@ -4467,7 +4487,7 @@ class RecognitionPipeline:
             t2.last_score if t2 is not None else None,
         )
 
-    def tsumo_count(self, side: str) -> int:
+    def tsumo_count(self, side: str) -> int | None:
         """試合開始からの確定ツモ設置数 (手数, I-1 指標用 getter)。
 
         内部の `_tsumo_count_Xp` Counter は TSUMO_FALL→STABLE 着地ごとに
@@ -4480,10 +4500,38 @@ class RecognitionPipeline:
             side: "1P" または "2P"。
 
         Returns:
-            int: 現在の試合での確定ツモ設置数 (手数)。
+            予告による計数が有効な場合、絶対手数が決まらない間は None。
         """
+        preview = getattr(self, "_preview_count", None)
+        if preview is not None:
+            return preview.sides[0 if side == "1P" else 1].value if preview.active else None
+        turn = getattr(self, "_persist_turn", None)
+        if turn is not None and board_persist_adopt.enabled():
+            return turn.counts[0 if side == "1P" else 1]
         counter = self._tsumo_count_1p if side == "1P" else self._tsumo_count_2p
         return int(sum(counter.values()) // 2)
+
+    def tsumo_placements(self, side: str) -> tuple[int, bool] | None:
+        """新旗の観測済み繰り上がりの累計と、このコマでの1回。"""
+        preview = getattr(self, "_preview_count", None)
+        if preview is None:
+            return None
+        state = preview.sides[0 if side == "1P" else 1]
+        return (state.placements, state.advanced) if preview.active else (0, False)
+
+    def live_placed_tsumo_counts(self, result: PipelineResult) -> tuple[int | None, int | None] | None:
+        counter = getattr(self, '_settled_tsumo', None)
+        return counter.observe(result, self._preview_count) if counter is not None else None
+
+    def _reset_for_score_boundary(self, time_sec: float) -> None:
+        preview = self._preview_count
+        settled = getattr(self, '_settled_tsumo', None)
+        keep = preview is not None and preview.same_opening(time_sec)
+        self.reset(match_start_sec=time_sec)
+        if keep:
+            self._preview_count = preview
+            if settled is not None:
+                self._settled_tsumo = settled
 
     def reset(self, match_start_sec: float | None = None) -> None:
         """全 state を初期化 (試合切替時など)。
@@ -4499,6 +4547,16 @@ class RecognitionPipeline:
         """
         self._live_delta_cache = None
         self._live_boundary_cache = None
+        self._persist_turn = None
+        if getattr(self, "_preview_count", None) is not None:
+            self._preview_count = PreviewCount(started=match_start_sec is not None)
+        settled = getattr(self, '_settled_tsumo', None)
+        if settled is not None:
+            if match_start_sec is not None:
+                self._settled_tsumo = SettledTsumoCount()
+                self._settled_tsumo.start()
+            else:
+                settled.hold()
         self._light_consumption = None
         match_alignment = getattr(self, '_match_score_alignment', None)
         if match_alignment is not None:
@@ -4511,6 +4569,8 @@ class RecognitionPipeline:
             self._tsumo_chain_close.reset()
         if getattr(self, "_chain_idle_close", None) is not None:
             self._chain_idle_close.reset()
+        if getattr(self, "_chain_queue_close", None) is not None:
+            self._chain_queue_close.reset()
         if getattr(self, "_ojama_reopen", None) is not None:
             self._ojama_reopen.reset()
         if getattr(self, "_chain_echo_guard", None) is not None:
@@ -5523,8 +5583,13 @@ class RecognitionPipeline:
                 # W38 根治 (2026-08-25): 境界検知フレームの時刻 = 新試合の
                 # 開始時刻として VideoChainTracker に渡す (ojama_sent の
                 # マージンタイム減衰を試合相対時刻で計算させる)。
-                self.reset(match_start_sec=time_sec)
+                self._reset_for_score_boundary(time_sec)
                 self._match_start_boundary_latched = True
+                # 2026-12-12: このコマの頭 (3.) で写した進行中の連鎖は前の試合の物。reset() で
+                # _active_chain_Xp を消しても写しが残ると、新しい試合の最初のコマに載る (段 2d の
+                # video_39_02 の 84.167 秒: 1P が負けて盤が崩れた 75.733 秒の 1 連鎖が試合 2 に出た。
+                # 試合終了の固定で reset が試合中のコマまで遅れた時に起きる)。
+                chain_ev_1p = chain_ev_2p = None
             elif not boundary_candidate:
                 self._match_start_boundary_latched = False
             self._prev_score_for_reset_1p = cur_score_1p
@@ -5869,6 +5934,13 @@ class RecognitionPipeline:
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
                 self._stash_and_clear_active_chain("2P")
 
+        queue_closed_1p = self._chain_queue_shifted("1P", frame_idx, is_active, next_pair_1p, dnext_pair_1p, slide_1p)
+        queue_closed_2p = self._chain_queue_shifted("2P", frame_idx, is_active, next_pair_2p, dnext_pair_2p, slide_2p)
+        end_1p: str | None = None
+        end_2p: str | None = None
+        relay_1p = self._should_relay_chain_end("1P")
+        relay_2p = self._should_relay_chain_end("2P")
+
         # 案X*(B): NextSlide signal で CHAIN 即終了 (enable_chain_exit_next_signal=True 時)。
         # slide_motion=True が確認された side の active_chain を即クリアする。
         # 次ツモがスライドした = 連鎖は確実に終わった、という物理的証拠を活用する。
@@ -5930,6 +6002,8 @@ class RecognitionPipeline:
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
                 self._stash_and_clear_active_chain("1P")
                 chain_ev_1p = None
+                if relay_1p:
+                    end_1p = "next"
             if (
                 _slide_2p_now and self._active_chain_2p is not None
                 and (self._chain_continuity or not _suppress_slide_2p) and not _formula_hold_2p
@@ -5938,6 +6012,8 @@ class RecognitionPipeline:
                 # 根治: GRAVITY_SETTLE 経由の final_board 反映用に退避してからクリア
                 self._stash_and_clear_active_chain("2P")
                 chain_ev_2p = None
+                if relay_2p:
+                    end_2p = "next"
 
         # 上端への実物の出現は保持中の連鎖イベントより優先する。
         ojama_end_1p = self._visual_ojama_chain_end("1P", frame, is_active, time_sec)
@@ -5948,12 +6024,24 @@ class RecognitionPipeline:
             chain_ev_2p = None
         if self._close_chain_on_tsumo("1P", time_sec):
             chain_ev_1p = None
+            if relay_1p:
+                end_1p = "tsumo"
         if self._close_chain_on_tsumo("2P", time_sec):
             chain_ev_2p = None
+            if relay_2p:
+                end_2p = "tsumo"
         if self._close_chain_on_idle("1P", time_sec, is_active, frame_idx):
             chain_ev_1p = None
         if self._close_chain_on_idle("2P", time_sec, is_active, frame_idx):
             chain_ev_2p = None
+        if queue_closed_1p and self._active_chain_1p is not None:
+            self._stash_and_clear_active_chain("1P")
+            chain_ev_1p = None
+            end_1p = "next"
+        if queue_closed_2p and self._active_chain_2p is not None:
+            self._stash_and_clear_active_chain("2P")
+            chain_ev_2p = None
+            end_2p = "next"
 
         # 連鎖発火で constraint invalidate (= 連鎖中は puyo 消える + ojama 落下)
         # 注: score_d > 0 だけでは invalidate しない (通常 placement で score 増加するため).
@@ -6009,6 +6097,13 @@ class RecognitionPipeline:
             own_chain_active=chain_ev_2p is not None,  # 案B (2026-08-04)
             own_chain_hold_until=self._chain_until_2p,
         )
+        if end_1p is not None:
+            p1 = replace(p1, verified_chain_end=end_1p)
+        if end_2p is not None:
+            p2 = replace(p2, verified_chain_end=end_2p)
+        if getattr(self, "_prefire_board_on_drop", False):
+            self._continuity_boards["1P"].observe_after_drop_end(time_sec, p1)
+            self._continuity_boards["2P"].observe_after_drop_end(time_sec, p2)
         # tier1 warmup guard: _step_side 後にカウンタを更新。
         # _pre_state_* = _step_side 呼び出し前 (= 前フレームの state)。
         # p1.state / p2.state = _step_side が返した現フレームの state。
@@ -6199,7 +6294,26 @@ class RecognitionPipeline:
                     # 擬似ラベル抽出失敗は本流に影響させない
                     pass
 
-        return self._publish_formula_gate(self._publish_row1_result(result))
+        result = self._publish_formula_gate(self._publish_row1_result(result))
+        if self._preview_count is not None:
+            self._preview_count.update(result)
+        if board_persist_adopt.enabled():
+            result = self._publish_persist_turn(result)
+        return result
+
+    def _publish_persist_turn(self, result: PipelineResult) -> PipelineResult:
+        if not result.is_match_active:
+            self._persist_turn = None
+            return result
+        if self._persist_turn is None:
+            self._persist_turn = PersistTurn()
+        sides = []
+        for index, side in enumerate((result.p1, result.p2)):
+            state = self._persist_turn.observe(index, side, result.time_sec)
+            sides.append(side if state == side.state else replace(side, state=state))
+        if sides[0] is result.p1 and sides[1] is result.p2:
+            return result
+        return replace(result, p1=sides[0], p2=sides[1])
 
     def _publish_row1_result(self, result: PipelineResult) -> PipelineResult:
         """内部履歴・較正・擬似ラベルの更新後に公開盤だけを補正する。"""
@@ -7230,7 +7344,9 @@ class RecognitionPipeline:
         before = (None if history.checked == event.trigger_sec
                   else history.find(event, reading, now, self._chain_sim))
         # 数えた段の数と、式の倍率から出る段の番号の大きい方 (1 段目の式の読み落とし・途中から見た連鎖、src/formula_link_number.py)。
-        count = max(1, link_count(accum.steps) if accum is not None else 1)
+        from src.phase_j.live_chain_regen import enabled as regen_carry_enabled
+        count = (max(1, link_count(accum.steps, allow_multiple_groups=regen_carry_enabled()))
+                 if accum is not None else 1)
         score = accum.total_power if accum is not None and accum.total_power else reading.product
         updated = replace(event, before_board=before if before is not None else event.before_board,
                           mechanism=CHAIN_MECHANISM_FORMULA_READ, chain_count=count,
@@ -7393,6 +7509,24 @@ class RecognitionPipeline:
             return False
         self._stash_and_clear_active_chain(side)
         return True
+
+    def _chain_queue_shifted(self, side: str, frame_idx: int, active: bool,
+                             next_pair: tuple[int, int] | None,
+                             dnext_pair: tuple[int, int] | None, moving: bool) -> bool:
+        """連鎖中に読み飛ばした場合だけ、色で NEXT の繰り上がりを確かめる。"""
+        closer = getattr(self, "_chain_queue_close", None)
+        if closer is None:
+            return False
+        label = side.lower()
+        event = getattr(self, "_active_chain_" + label) if active else None
+        sm = getattr(self, "_sm_" + label)
+        return closer.observe(side, frame_idx, event.trigger_sec if event else None,
+                              next_pair=next_pair, dnext_pair=dnext_pair, moving=moving,
+                              chain_state=sm.context.state == BoardState.CHAIN,
+                              new_step=getattr(self, "_formula_new_step_" + label) is not None)
+
+    def _should_relay_chain_end(self, side: str) -> bool:
+        return bool(getattr(self, "_relay_chain_end", False) and self._chain_queue_close.saw_drop(side))
 
     def _stash_and_clear_active_chain(self, side: str) -> None:
         """active_chain_* を None にする前に退避してからクリアする。
@@ -8221,8 +8355,18 @@ class RecognitionPipeline:
         # 案1 会計連動 (2026-08-13): 未着弾おじゃま予告量は本関数先頭で
         # 既に算出済み (_own_pending_ojama_forecast、W25根治第3弾で
         # 関数冒頭に集約・二重計算を廃止)。ここではそのまま再利用する。
+        red_body = None
+        persist_region = None
+        persist_on = board_persist_adopt.enabled()
+        if persist_on:
+            persist_region = getattr(self._reader, '_p1_region' if side == '1P' else '_p2_region', None)
+        if persist_on and os.environ.get(board_persist_adopt.ENV_RED) == '1':
+            from src.board_persist_red import observe
+            red_body = observe(frame_bgr, persist_region)
         signals = DetectorSignals(
             chain_end_ojama_signal=chain_end_ojama_signal,
+            red_body=red_body,
+            raw_cnn_board=_raw_cnn_board,
             time_sec=time_sec,
             cnn_board=cnn_board,
             is_match_active=is_active,
@@ -8242,6 +8386,8 @@ class RecognitionPipeline:
             own_chain_hold_until_sec=own_chain_hold_until,  # 案4-lite拡張 (2026-08-13)
             own_pending_ojama_forecast=_own_pending_ojama_forecast,  # 案1会計連動
             media_tick=getattr(self, "_media_tick_stamp", None),  # コマ落ちに強い数え方 (2026-10-23、既定 None)
+            had_confirmed_in_match=(self._ever_had_confirmed_1p if side == '1P'
+                                    else self._ever_had_confirmed_2p),
         )
         # 着地推論用: sm.update 前のスナップショット
         # TSUMO_FALL 中は confirmed_board が更新されないため、
@@ -8322,6 +8468,9 @@ class RecognitionPipeline:
             )
             if pending:
                 committed = pending.popleft()
+                settled = getattr(self, '_settled_tsumo', None)
+                if settled is not None:
+                    settled.settled(side, float(signals.time_sec), committed)
                 tsumo_count_target[committed[0]] += 1
                 tsumo_count_target[committed[1]] += 1
                 # マージンタイム逓減の起点 = **最初の1手が着地した時刻**
@@ -9647,6 +9796,27 @@ class RecognitionPipeline:
                 active=is_active and ctx.state != BoardState.MENU,
                 state=ctx.state.value,
             )
+        if ctx.state == BoardState.STABLE and persist_on:
+            published_confirmed, evaluation_pending_board = board_persist_adopt.settled_snapshots(
+                sm, signals, published_confirmed, evaluation_pending_board, frame_bgr, persist_region,
+            )
+        if persist_on:
+            from src.phase_j.live_chain_regen import enabled as regen_carry_enabled
+            if regen_carry_enabled():
+                published_confirmed = board_persist_adopt.carry_settled_colors(
+                    sm, signals, published_confirmed, ctx.state.name,
+                )
+                formula_visible = self._row1_formula_visible(side)
+                published_confirmed, evaluation_pending_board = board_persist_adopt.settled_contact_snapshot(
+                    sm, signals, published_confirmed, evaluation_pending_board, ctx.state.name, inferred=inferred,
+                    score=cur_score, formula_visible=formula_visible, chain_sim=self._chain_sim,
+                )
+                settled_chain = board_persist_adopt.chain_end_snapshot(
+                    sm, signals, published_confirmed, ctx.state.name, inferred=inferred,
+                    score=cur_score, formula_visible=formula_visible, chain_sim=self._chain_sim,
+                )
+                if settled_chain is not None:
+                    published_confirmed = evaluation_pending_board = settled_chain
         return SideResult(
             side=side,
             state=ctx.state,

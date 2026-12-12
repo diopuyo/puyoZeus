@@ -60,6 +60,20 @@ def shared_scores(owner: Any, ocr: Any, frame: Any) -> RawScores | None:
 
 
 def displayed_scores(pipe: Any, frame: Any) -> tuple:
+    pair = _displayed_scores(pipe, frame)
+    confirm = os.environ.get('PUYO_SCORE_FIELD_CONFIRM') == '1'
+    vote = os.environ.get('PUYO_SCORE_DIGIT_VOTE') == '1'
+    if confirm or vote:
+        from .live_score_readings import update
+        pair = update(pipe, frame, pair, confirm, vote)
+    balance = os.environ.get('PUYO_SCORE_BALANCE_RETRY') == '1'
+    if balance:
+        from src.score_glyph_retry import update as retry
+        return retry(pipe, frame, pair, False, balance)
+    return pair
+
+
+def _displayed_scores(pipe: Any, frame: Any) -> tuple:
     """recognize() の表示得点 (1P, 2P)。従来は同じコマの得点をもう一度 OCR していた。
 
     live_recog_speed_py の display_scores が ON で、本体がこのコマで読んだ生得点が共有されている

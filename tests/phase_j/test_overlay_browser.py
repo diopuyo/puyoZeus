@@ -232,3 +232,16 @@ def test_frozen_notice_visible_until_recovery(page: Page, theme: str, language: 
     assert page.locator('#state').is_visible()
     page.evaluate('renderSnapshot', snapshot())
     assert not page.locator('#state').is_visible()
+
+def test_partial_score_message_replaces_unavailable_probability(page: Page) -> None:
+    data = snapshot(.55)
+    data['evaluations']['practical'].update(availability='unavailable', p1_win_probability=None)
+    message = '1P 保留（枠を確認できず） ／ 2P 40×1'
+    data['display'].update(status='hold', match_phase='playing', message=message, side_observations={
+        '1P': dict(score=None, formula=None, hold_reason='scene_side_unconfirmed'),
+        '2P': dict(score=None, formula=dict(left=40, right=1, product=40), hold_reason=None)})
+    page.evaluate('renderSnapshot', data)
+    assert page.locator('#idle-message').is_visible()
+    assert page.locator('#idle-message').text_content() == message
+    page.evaluate('renderSnapshot', snapshot(.55))
+    assert page.locator('#idle-card').is_hidden()

@@ -1,8 +1,10 @@
 """プロセス通知の差分復元と特徴間引き境界を検査する。"""
+from dataclasses import replace
 import pickle
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from src.board import Board
 from src.board_state_machine import BoardState
@@ -36,6 +38,31 @@ def test_all_notifications_including_repeated_score_are_preserved() -> None:
     output = [decoder.decode(encoder.encode(notice(i, (i//2)*40))) for i in range(10)]
     assert [n.frame for n in output] == list(range(10))
     assert [n.result().p1.score for n in output] == [(i//2)*40 for i in range(10)]
+
+
+def test_verified_chain_end_is_sent_only_for_its_frame() -> None:
+    encoder, decoder = NoticeDeltaCodec(), NoticeDeltaCodec()
+    first = encoder.encode(notice(0))
+    assert 'p2.verified_chain_end' not in first[1]
+    assert decoder.decode(first).result().p2.verified_chain_end is None
+    second = notice(1)
+    result = second.result()
+    result = replace(result, p2=replace(result.p2, verified_chain_end='next'))
+    marked = encoder.encode(replace(second, result_bytes=pickle.dumps(result)))
+    assert decoder.decode(marked).result().p2.verified_chain_end == 'next'
+    assert decoder.decode(encoder.encode(notice(2))).result().p2.verified_chain_end is None
+
+
+def test_verified_chain_end_reaches_ex_only_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.continuity_queue_close import EX_END_ENV
+    from src.phase_j.live_v49f_capture import raw_side
+
+    side = replace(notice(0).result().p2, verified_chain_end='next')
+    monkeypatch.delenv(EX_END_ENV, raising=False)
+    assert 'verified_chain_end' not in raw_side(side)
+    monkeypatch.setenv(EX_END_ENV, '1')
+    assert raw_side(side)['verified_chain_end'] == 'next'
+    assert 'verified_chain_end' not in raw_side(replace(side, verified_chain_end=None))
 
 
 def test_coalesce_does_not_skip_state_machine_notifications() -> None:

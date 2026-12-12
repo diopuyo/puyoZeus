@@ -29,6 +29,7 @@ from src.board_state_machine import (
     GRAVITY_SETTLE_PUYO_DIFF_THRESHOLD,
 )
 from src.media_tick import TickShadow, TickStamp, audit_note, site_enabled, tick_reached
+from src.gravity_settle_drop import CAPTURE_DROPS, DropSettleEvidence
 # フェーズ A 精緻化: OjamaVisualDetector を同一モジュールから利用可能にする。
 # 個別 import でも動作するが、 state_detectors パッケージとして一括参照できるよう
 # re-export する (既存 import パターン `from src.state_detectors import ...` 維持)。
@@ -502,6 +503,7 @@ class GravitySettleDetector:
     # コマ落ちに強い数え方 (2026-10-23、R06 型 A、既定 OFF): _stable_consec に並べる刻みの影。
     # signals.media_tick が None (既定) の間は一切書き込まれない。
     _stable_tick: TickShadow = field(default_factory=TickShadow, init=False, repr=False)
+    _drop_evidence: DropSettleEvidence | None = field(default=None, init=False, repr=False)
 
     def reset(self) -> None:
         """settle 内部 state をリセット (試合切替・sm.reset() 呼び出し時)。"""
@@ -509,36 +511,20 @@ class GravitySettleDetector:
         self._settle_start_frame = -1
         self._stable_consec = 0
         self._prev_puyo_count = -1
+        self._drop_evidence = None
 
     def detect(
         self, ctx: StateContext, signals: DetectorSignals,
     ) -> BoardState | None:
-        """GRAVITY_SETTLE → STABLE 遷移 or GRAVITY_SETTLE 継続 or None を返す.
-
-        GRAVITY_SETTLE 以外の state では None を返す (透過)。
-        """
+        """GRAVITY_SETTLE の着地を確かめ、既存の STABLE 遷移へ渡す。"""
         if ctx.state != BoardState.GRAVITY_SETTLE:
-            # GRAVITY_SETTLE state に入った瞬間 (prev != GRAVITY_SETTLE) は
-            # reset して計測開始する。
-            # ChainPhaseDetector が CHAIN → GRAVITY_SETTLE を返した翌 frame
-            # で ctx.state == GRAVITY_SETTLE になる。
-            # ここでは GRAVITY_SETTLE 以外のときリセットは不要 (state 管理は reset() 担当)。
-            #
-            # バグC 修正 (2026-08-08): ただし他 detector に横取りされて
-            # GRAVITY_SETTLE から弾き出された場合 (= 自身の成功パス
-            # _reset_settle() を経由せず _settle_start_frame が残留したまま
-            # ctx.state が変わった場合) は、ここで検知してリセットする。
-            # 検知しないと次回 GRAVITY_SETTLE 再進入時に古い開始時刻で
-            # elapsed を計算し、1 frame で誤って STABLE 化する。
-            # default False = 既存挙動と完全 bit-identical (backwards compat)。
-            if (
-                self.enable_gravity_settle_reset_on_exit
-                and self._settle_start_frame >= 0
-            ):
+            self._drop_evidence = None
+            if self.enable_gravity_settle_reset_on_exit and self._settle_start_frame >= 0:
+                # 他 detector に譲った後に古い開始時刻を持ち越さない。
                 self._reset_settle()
             return None
 
-        # GRAVITY_SETTLE state に初めて入ったフレームを記録
+        drop_settled = self._observe_dropped_capture(ctx, signals)
         if self._settle_start_frame < 0:
             self._settle_start_time = signals.time_sec
             self._settle_start_frame = ctx.frame_idx
@@ -546,18 +532,11 @@ class GravitySettleDetector:
             self._prev_puyo_count = signals.cnn_board.count_puyos()
             return None  # 最初のフレームは必ず継続
 
-        # タイムアウト: 最大保持時間を超えたら強制 STABLE 復帰
         elapsed = signals.time_sec - self._settle_start_time
         if elapsed >= GRAVITY_SETTLE_MAX_SEC:
             self._reset_settle()
             return BoardState.STABLE
 
-        # 最低待機時間を満たさない間は継続。
-        # フレーム定数→時間定数化 Stage1 (2026-07-25): 旧 `ctx.frame_idx -
-        # self._settle_start_frame` (frame 差分) を、同関数内で既に算出済の
-        # `elapsed` (time_sec 差分, MAX_SEC 判定と同一変数) に置換。
-        # 60fps 動画では (frame_idx 差分)/60 == time_sec 差分 が恒等式のため
-        # 判定は bit-identical。30fps 動画では実秒基準になる。
         if elapsed < GRAVITY_SETTLE_PHYSICS_CLEAR_MIN_SEC:
             self._update_puyo_count(signals)
             return None
@@ -579,11 +558,22 @@ class GravitySettleDetector:
             settled = self._settle_reached_ticked(stamp)
         else:
             settled = self._stable_consec >= GRAVITY_SETTLE_MIN_FRAMES
-        if settled:
+        if settled or drop_settled:
             self._reset_settle()
             return BoardState.STABLE
 
         return None  # 継続
+
+    def _observe_dropped_capture(self, ctx: StateContext, signals: DetectorSignals) -> bool:
+        dropped = CAPTURE_DROPS.get()
+        had_confirmed = ctx.last_stable_idx >= 0 or signals.had_confirmed_in_match
+        if (dropped is None or not had_confirmed or signals.effect_visible
+                or signals.chain_event is not None):
+            self._drop_evidence = None
+            return False
+        if self._drop_evidence is None:
+            self._drop_evidence = DropSettleEvidence()
+        return self._drop_evidence.observe(signals.cnn_board, signals.time_sec, dropped)
 
     def _settle_reached_ticked(self, stamp: TickStamp) -> bool:
         """R06 (型 A、2026-10-23): 落下が収まった連続を刻みで判定する (刻みモード専用).
@@ -604,10 +594,7 @@ class GravitySettleDetector:
 
     def _reset_settle(self) -> None:
         """settle 内部 state をクリア (STABLE 復帰確定時)."""
-        self._settle_start_frame = -1
-        self._settle_start_time = 0.0
-        self._stable_consec = 0
-        self._prev_puyo_count = -1
+        self.reset()
 
 
 __all__ = [

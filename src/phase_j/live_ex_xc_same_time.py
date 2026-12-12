@@ -7,6 +7,7 @@ from typing import Any
 
 from ._live_ex_frozen.src.dl1k_xc import COLUMNS, blank
 from .live_ex_compute import add_xc, timed
+from .live_ex_origin import value_chain_scope
 from .live_ex_speed import snapshot
 
 MS = 1000.0
@@ -26,7 +27,8 @@ def observe_xc(engine: Any) -> dict:
         from src.light_consumption import enabled
         from .live_light_ex import forecast_memo
         options = (forecast_memo(engine),) if enabled() else ()
-        clone, _ = timed(times, 'snapshot', snapshot, engine, {}, *options)
+        with value_chain_scope(engine):
+            clone, _ = timed(times, 'snapshot', snapshot, engine, {}, *options)
         timed(times, 'projection', clone.projection)
         timed(times, 'xc', add_xc, clone, result)
     except Exception as exc:

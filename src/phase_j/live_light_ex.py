@@ -12,6 +12,7 @@ from src.light_consumption import enabled
 from src.light_hidden_posterior import MAX_CANDIDATES, scenarios
 from ._live_ex_frozen.src.dl1k_extractor import extra_from
 from .live_ex_compute import compute
+from .live_ex_origin import value_chain_scope
 
 
 def forecast_memo(engine: Any) -> dict:
@@ -41,7 +42,8 @@ def clone_engine(engine: Any) -> Any:
         pool.shutdown()
         raise RuntimeError('候補分離には配布構成のnative AMAが必要です')
     try:
-        return deepcopy(engine, memo)
+        with value_chain_scope(engine):
+            return deepcopy(engine, memo)
     except Exception:
         pool.shutdown()
         raise

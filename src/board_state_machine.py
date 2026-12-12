@@ -21,7 +21,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
+import numpy as np
+
 from src.board import BOARD_COLS, BOARD_ROWS, COLOR_EMPTY, Board
+from src import board_persist_adopt as _persist_adopt
 from src import recovery_placed_budget as _placed_budget
 from src import spawn_slide_clear as _spawn_clear
 from src.media_tick import (
@@ -445,6 +448,9 @@ class DetectorSignals:
     media_tick: "TickStamp | None" = None
     # 画面上端へのおじゃま出現で連鎖を終了する。既定OFF。
     chain_end_ojama_signal: bool = False
+    raw_cnn_board: Board | None = None
+    red_body: np.ndarray | None = None
+    had_confirmed_in_match: bool = False
 
 
 class StateTransitionDetector(Protocol):
@@ -1293,29 +1299,21 @@ class BoardStateMachine:
         """新 frame を投入し、更新後の StateContext を返す."""
         self._ctx.frame_idx = frame_idx
         self._ctx.time_sec = signals.time_sec
+        persist = _persist_adopt.enabled()
 
         # 試合外なら全部 MENU に倒す (= 認識結果を保持しない)
         if not signals.is_match_active:
             self.force_match_boundary_reset()
             if _placed_budget.enabled():
                 _placed_budget.clear(self._ctx)
+            if persist:
+                _persist_adopt.clear(self)
             return self._ctx
         budget_on = _placed_budget.enabled()
         budget_before = (self._ctx.confirmed_board.copy()
                          if budget_on and self._ctx.confirmed_board is not None else None)
 
-        # 検出器を順に適用、最初に発火したものを採用
-        new_state: BoardState | None = None
-        for det in self._detectors:
-            res = det.detect(self._ctx, signals)
-            if res is not None:
-                new_state = res
-                break
-
-        if new_state is not None:
-            self._apply_transition(new_state, signals)
-        else:
-            self._update_within_current_state(signals)
+        fall_settled = self._update_transition(signals, persist)
 
         # next_queue 更新 (next_pair が新規確定なら追加)
         if signals.next_pair is not None:
@@ -1334,6 +1332,10 @@ class BoardStateMachine:
         if signals.slide_motion and _spawn_clear.enabled():
             _spawn_clear.apply(self._ctx)
 
+        # 旗 PUYO_BOARD_PERSIST_ADOPT (既定 OFF): CNN が続けて同じに読んだ支えのある升を確定盤に取り込む
+        if persist:
+            _persist_adopt.step(self._ctx, signals, self, fall_settled=fall_settled)
+
         if budget_on:
             if self._ctx.state == BoardState.CHAIN:
                 _placed_budget.clear(self._ctx)
@@ -1345,6 +1347,23 @@ class BoardStateMachine:
     # ------------------------------------------------------------------
     # internal
     # ------------------------------------------------------------------
+
+    def _update_transition(self, signals: DetectorSignals, persist: bool) -> bool:
+        # 検出器を順に適用し、最初に発火したものを採用する。
+        new_state = None
+        for detector in self._detectors:
+            new_state = detector.detect(self._ctx, signals)
+            if new_state is not None:
+                break
+        fall_settled = (new_state in (None, self._ctx.state) and persist
+                        and _persist_adopt.fall_has_settled(self._ctx, signals, self))
+        if fall_settled:
+            new_state = BoardState.STABLE
+        if new_state is None:
+            self._update_within_current_state(signals)
+        else:
+            self._apply_transition(new_state, signals)
+        return fall_settled
 
     def _apply_transition(
         self, new_state: BoardState, signals: DetectorSignals,

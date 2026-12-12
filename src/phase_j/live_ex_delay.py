@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import deque
 from time import perf_counter
 
+from src.b3_counter_x2d import RetDResult
+from src.production_config import counter_x2d_cols_enabled
 from .live_ex_async import AsyncEx, MAX_AGE_SEC
 from .live_ex_fresh import validate_ex_fresh_sec
 from ._live_ex_frozen.src.dl1k_columns import AVAILABLE_COLUMNS
@@ -23,7 +25,19 @@ class DelayedAsyncEx(AsyncEx):
         self.xc_history = (self.row_time or RowTimeEx()) if settings.get('xc_same_time', False) else None
         self.latest_input_t = -float('inf')
         self.hold = LiveExHold(media_fresh=self.media_fresh, fresh_sec=self.fresh_sec)
-        super().__init__(settings)
+        self.retd = None
+        if settings.get('retr', False) and counter_x2d_cols_enabled():
+            from .live_counter_retd import AsyncRetD
+            self.retd = AsyncRetD(settings)
+        try:
+            if self.retd is None:
+                super().__init__(settings)
+            else:
+                super().__init__(settings, counter_channel=(self.retd.inputs, self.retd.stop))
+        except Exception:
+            if self.retd is not None:
+                self.retd.close()
+            raise
 
     def submit(self, packet: dict, epoch: int, captured_at: float) -> None:
         self.serial += 1
@@ -35,6 +49,10 @@ class DelayedAsyncEx(AsyncEx):
         self.latest_input_t = packet['t']
         self.inputs.put(dict(packet=packet, epoch=epoch, serial=self.serial,
                              captured_at=captured_at, input_t=packet['t'], requested_at=perf_counter()))
+
+    def retd_available(self, row: dict) -> RetDResult | None:
+        retd = getattr(self, 'retd', None)
+        return None if retd is None else retd.select(row)
 
     def poll(self) -> list[dict]:
         events = super().poll()
@@ -60,6 +78,16 @@ class DelayedAsyncEx(AsyncEx):
         # 採用期間を延ばさない。境界を越えた完成物もここで捨てる。
         self._prune(now)
         return events
+
+    def close(self) -> None:
+        retd = getattr(self, 'retd', None)
+        if retd is not None:
+            retd.stop.set()
+        try:
+            super().close()
+        finally:
+            if retd is not None:
+                retd.close()
 
     def _prune(self, now: float) -> None:
         """旗ONでは最新入力の媒体時刻で完成物を掃除する。"""

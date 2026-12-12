@@ -23,6 +23,11 @@ def raw_side(side: Any) -> dict:
     result = fields(side, SIDE_FIELDS)
     event = side.chain_event
     result.chain_event = None if event is None else fields(event, (*CHAIN_FIELDS, 'before_board'))
+    reason = getattr(side, 'verified_chain_end', None)
+    if reason is not None:
+        from src.continuity_queue_close import ex_end_enabled
+        if ex_end_enabled():
+            result.verified_chain_end = reason
     return encode(result)['namespace']
 
 

@@ -589,7 +589,7 @@
     {
       "source": "src/dl1k_retr.py",
       "source_sha256": "1ddfd11b5b817e9fe018fd158f615dc341a5cd4f199b7a0c4cb6e7b12989383b",
-      "adapter_sha256": "8dfa348466c776d9e1d24e72e1792ea65917dd5a1d056cc0b8128e685eb88135",
+      "adapter_sha256": "c800b76db4c4efc4834db0ccb0b3beed60fdb2eed39f616ea57b38bd1a1cb6f1",
       "source_commit": "0a7a7f63",
       "transformation": "private imports; preserve optional live_ex_speed seed matcher and use it for second"
     },
@@ -630,6 +630,11 @@
       "source": "src/exchange_projection.py",
       "origin_commit": "0f9926f0",
       "reason": "配布の来歴から個人パスを除去 (説明文の 1 行だけ)。受領票の更新が漏れていた (11/8 に気づいた)"
+    },
+    {
+      "source": "src/dl1k_retr.py",
+      "origin_commit": "b317bca1・fbdb5c98・0b4d1437 (ea1886d4 で統合)",
+      "reason": "X2D の返しの列 (retD) を引数 counter_x2d で足した (既定 OFF、0.7.2 の配布入口で ON) のと、絶対ツモ数があればそれでツモを引く分岐 (返しの入力を PC2 の学びの行と揃える)。12/3 と 12/10 に PC2 の照合用の値と一致を確かめた。受領票の更新が漏れていた (12/11 の 0.7.2 の公開試験で気づいた)"
     }
   ],
   "quality_exchange_trial": {

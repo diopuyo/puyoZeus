@@ -10,6 +10,7 @@ from src.phase_j.live_color_roi import full_image
 
 from dataclasses import dataclass, field
 from typing import Any
+import os
 
 import cv2
 import numpy as np
@@ -1659,6 +1660,9 @@ class ImageReader:
                 except TypeError:
                     # さらに古い classify_batch は bg_distances も未対応
                     colors = self._classifier.classify_batch(patches)
+            if os.environ.get('PUYO_BOARD_CAMERA_RED') == '1' and os.environ.get('PUYO_BOARD_PERSIST_ADOPT') == '1':
+                from src.board_camera_red import recover
+                colors = recover(frame, region, self._classifier, board, positions, patches, colors)
             for (row, col, patch, _, hsv_p), color in zip(
                 cells_to_classify, colors,
             ):

@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from src.b3_counter_x2d import X2D_COLUMNS
 from ._live_ex_frozen.src.dl1k_columns import AUDIT_COLUMNS, LEARNING_COLUMNS
 
 from ._live_ex_frozen.src.dl1k_retr import COLUMNS as RETR_COLUMNS, SECOND_COLUMNS
@@ -20,7 +21,7 @@ def validate_model(model: Any) -> None:
     allowed = {column.name for column in build_column_specs(True)}
     from .live_retr_use_cols import USE_COLUMNS
     allowed.update((*NET_LEDGER_FEATURE_NAMES, *LEARNING_COLUMNS, *RETR_COLUMNS, *SECOND_COLUMNS,
-                    *XC_COLUMNS, *XC_FILL_FRAC_COLUMNS, *USE_COLUMNS))
+                    *XC_COLUMNS, *XC_FILL_FRAC_COLUMNS, *USE_COLUMNS, *X2D_COLUMNS))
     if len(model.members) != MODEL_MEMBERS:
         raise ValueError('24hのEXモデルはref3本が必要です')
     check_c2_model(model)

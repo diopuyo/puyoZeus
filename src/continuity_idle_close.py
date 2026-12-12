@@ -52,9 +52,13 @@ def match_end_close_enabled(environ: Any = None) -> bool:
 
 def configure_chain_input_stride(pipe: Any, stride: int) -> None:
     """入力側の予定間隔を渡す。録画は元映像の間引き幅、装置の番号は 30 Hz 刻み。"""
-    closer = getattr(getattr(pipe, "pipe", pipe), "_chain_idle_close", None)
+    owner = getattr(pipe, "pipe", pipe)
+    closer = getattr(owner, "_chain_idle_close", None)
     if closer is not None and closer.only_on_drop:
         closer.set_input_stride(stride)
+    next_close = getattr(owner, "_chain_queue_close", None)
+    if next_close is not None:
+        next_close.set_input_stride(stride)
 
 
 class ChainIdleClose:

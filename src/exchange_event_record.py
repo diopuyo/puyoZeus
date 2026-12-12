@@ -131,6 +131,8 @@ class ExchangeEventRecorder:
         sides = []
         for side in (result.p1, result.p2):
             saved = fields(side, SIDE_FIELDS)
+            if getattr(side, 'verified_chain_end', None) is not None:
+                saved.verified_chain_end = side.verified_chain_end
             if getattr(side, 'prefire_origin_hold', None) is not None:
                 saved.prefire_origin_hold = side.prefire_origin_hold
             if getattr(side, 'prefire_snapshot', None) is not None:

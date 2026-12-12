@@ -6,6 +6,9 @@ is_dead 盤面でも火力を0にしない (resolve_before_death 探索 + is_dea
 """
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import json
 from typing import Optional
@@ -39,8 +42,37 @@ COUNT_ONLY_INDICATORS = frozenset({"board_color_puyo_total", "board_puyo_total",
     "column_bumpiness", "death_margin", "death_margin_neighbor", "center_bulge_color",
     "center_bulge_ojama", "board_ojama_count", "buried_hole_count"})
 STATIC_CACHE_SIZE = 16384
+# 列の仕様で有無が決まる列の組の印 (この列が仕様にあれば組ごと作る)。
+INFLIGHT_SWITCH_COLUMN = "sl_inflight_p1"
+LAYOUT_SWITCH_COLUMNS = (INFLIGHT_SWITCH_COLUMN, NET_SWITCH_COLUMN)
 
 _IND_FUNCS = {n: getattr(iv, n) for n in IND_NAMES if n not in RAW_COUNT_INDICATORS}
+
+# 行の列の組を、列の仕様の表ではなく手本の行に合わせる間だけ値を持つ (12/12 PC1)。
+# 列の仕様 (b3_column_spec) は読み込みの時の旗で固まる。配信の本体の process は起動の設定 (PUYO_B3_M3=1) より
+# 前に読み込むので、表に inflight・正味の予告の列が無い (子 process の AsyncB3 は設定の後に読み込むので表にある)。
+# 本体の process で作り直す隠し段の候補の行 (live_light_probability.prepared_rows) だけが、子 process の行に合わせる。
+# 合わせないと勝率のモデル (X2D・C2) の推論が KeyError: 'sl_inflight_p1' で落ちる (0.7.2 段 2e の実時間で勝率が約 2 秒消えた)。
+_ROW_LAYOUT: ContextVar[Optional[frozenset[str]]] = ContextVar("b3_row_layout", default=None)
+
+
+@contextmanager
+def same_layout_as(row: Mapping[str, object]) -> Iterator[None]:
+    """この中で作る行の、仕様で有無が決まる列の組を row と同じにする。スレッドごとに独立。"""
+    token = _ROW_LAYOUT.set(frozenset(name for name in LAYOUT_SWITCH_COLUMNS if name in row))
+    try:
+        yield
+    finally:
+        _ROW_LAYOUT.reset(token)
+
+
+def _layout_has(name: str) -> bool:
+    """name の列の組を作るか。手本の行があればそれに、無ければ列の仕様 (従来どおり) に従う。"""
+    layout = _ROW_LAYOUT.get()
+    if layout is not None:
+        return name in layout
+    from src.b3_column_spec import SPEC_BY_NAME
+    return name in SPEC_BY_NAME
 
 
 @lru_cache(maxsize=STATIC_CACHE_SIZE)
@@ -223,9 +255,8 @@ def sl_group(row: dict, gs: GameState) -> None:
 
 
 def sl_inflight_group(row: dict, gs: GameState, mask: Mask) -> None:
-    """A有効時だけ未反映量と専用maskを追加し、OFFの行をそのまま保つ。"""
-    from src.b3_column_spec import SPEC_BY_NAME
-    if "sl_inflight_p1" not in SPEC_BY_NAME:
+    """A有効時だけ未反映量と専用maskを追加し、OFFの行をそのまま保つ (same_layout_as の中では手本の行に従う)。"""
+    if not _layout_has(INFLIGHT_SWITCH_COLUMN):
         return
     snap = gs.sl_snap or {}
     for side in SIDES:
@@ -447,11 +478,11 @@ def diff_group(row: dict) -> None:
 def net_ledger_group(row: dict) -> None:
     """案A (既定OFF): 列仕様に正味の予告の列があるときだけ、同じ行の既存列から導出して足す。
 
-    OFF (仕様に列が無い) では何もしない = 行の列も値も変わらない。導出は純関数 derive_net_row で、
+    OFF (仕様に列が無い) では何もしない = 行の列も値も変わらない。same_layout_as の中では手本の行に従う。
+    導出は純関数 derive_net_row で、
     学習行の parquet に後から足す台本 (scripts/derive_b3_net_ledger_cols.py) と同じ関数を通る。
     """
-    from src.b3_column_spec import SPEC_BY_NAME
-    if NET_SWITCH_COLUMN not in SPEC_BY_NAME:
+    if not _layout_has(NET_SWITCH_COLUMN):
         return
     row.update(derive_net_row(row))
 

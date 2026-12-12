@@ -42,6 +42,7 @@ class AsyncMatchEndPairDetector(MatchEndPairDetector):
         self._closed = False
         self._error: Exception | None = None
         self._thread: Thread | None = None
+        self.on_adopt: Callable[[float, float, int], None] | None = None
 
     def update(self, frame_bgr: np.ndarray, t_sec: float) -> bool:
         """照合を待たず、以前のコマの完了結果を採用して最新画像を渡す。"""
@@ -54,11 +55,9 @@ class AsyncMatchEndPairDetector(MatchEndPairDetector):
         if completed is not None:
             source_t, result = completed
             if source_t <= t_sec:
-                self.last_detection, self.last_detection_t = result, source_t
-                if result.detected:
-                    if self.lock_started_t is None:
-                        self.lock_started_t = source_t
-                    self._last_detected_t = source_t
+                self.adopt(result, source_t)
+                if self.on_adopt is not None:
+                    self.on_adopt(source_t, t_sec, self._generation)
         views = {key: frame_bgr[y:y+h, x:x+w] for key, (x, y, w, h) in PAIR_ROIS.items()}
         if enabled(ITEM_PAIR_LAZY):
             # live_recog_speed_py (既定 OFF): worker が実際に取り出す 0.5 秒に 1 回だけ複製する
@@ -75,6 +74,13 @@ class AsyncMatchEndPairDetector(MatchEndPairDetector):
                 self._thread.start()
             self._condition.notify_all()
         return self.is_locked(t_sec)
+
+    def adopt(self, result: PairDetectionResult, source_t: float) -> None:
+        self.last_detection, self.last_detection_t = result, source_t
+        if result.detected:
+            if self.lock_started_t is None:
+                self.lock_started_t = source_t
+            self._last_detected_t = source_t
 
     def _evaluate(self, crops: dict[str, np.ndarray], t_sec: float) -> PairDetectionResult:
         """同一コマの4領域で組を作り、照合元の時刻を保存する。"""

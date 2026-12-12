@@ -146,6 +146,8 @@ class ResultSink:
 
     def observe(self, notice: RecognitionNotice, probability: float, advantage: float,
                 overlay: Any, result: Any, game: int, queue_depth: int, evaluated_at: float) -> None:
+        if notice.captured_at < getattr(self, '_partial_cutoff', float('-inf')):
+            return
         source = overlay.tracker.source
         stable = any(side.state.name == 'STABLE' for side in (result.p1, result.p2))
         row = dict(frame=notice.frame, t_sec=notice.t_sec, game=game,
@@ -180,6 +182,19 @@ class ResultSink:
             offered = dict(row, **{DEBUG_PANEL_KEY: build_debug_panel_safe(
                 getattr(getattr(self.bridge, 'b3', None), 'latest_frame', None), result)})
         self.publisher.offer(offered)
+
+    def partial_score(self, notice: RecognitionNotice) -> None:
+        self._partial_cutoff = notice.captured_at
+        observations = notice.side_observations
+        game = getattr(self.bridge, 'terminal_boundary', (0,None))[0] or 0
+        row = dict(frame=notice.frame, t_sec=notice.t_sec, game=game,
+                   captured_at=notice.captured_at, recognized_at=notice.recognized_at,
+                   evaluated_at=time.perf_counter(), queue_depth=0, raw_probability=None,
+                   probability=None, advantage=None, hold=True, source='partial_scene', match_active=True,
+                   score1=observations[0]['score'], score2=observations[1]['score'],
+                   side_observations=observations)
+        self.rows.append(row)
+        self.publisher.offer(row)
 
     def completed(self) -> None:
         """B3完了通知を、最後に処理済みの認識文脈で即公開する。"""
@@ -291,6 +306,7 @@ def run_live(options: argparse.Namespace) -> dict[str, Any]:
     publisher.public_matches = getattr(bridge, 'public_matches', None)
     bridge.split_evaluation = split
     bridge.evaluation_directory = options.output
+    bridge.on_partial_score = sink.partial_score
     bridge.evaluation_hold = publisher.evaluation_hold
     bridge.isolate_evaluation = split
     sink.bridge = bridge

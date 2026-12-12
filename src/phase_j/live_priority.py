@@ -16,7 +16,9 @@ import sys
 ENV = 'PUYO_LIVE_LATENCY_PRIORITY'
 EVENT = 'live_latency_priority'
 WINDOWS_BELOW_NORMAL = 0x4000
+WINDOWS_IDLE = 0x40
 POSIX_BACKGROUND_NICE = 10
+POSIX_IDLE_NICE = 15
 
 
 def enabled() -> bool:
@@ -24,7 +26,7 @@ def enabled() -> bool:
     return os.environ.get(ENV, str(int(LIVE_LATENCY_PRIORITY_DEFAULT))) == '1'
 
 
-def lower_background() -> None:
+def lower_background(idle: bool = False) -> None:
     """重い探索の子の起動時に呼ぶ。旗 OFF なら何もしない。失敗しても配信は続け、結果を stderr に残す。"""
     if not enabled():
         return
@@ -32,9 +34,9 @@ def lower_background() -> None:
     try:
         if sys.platform == 'win32':
             from .live_cpu import windows_priority
-            windows_priority(WINDOWS_BELOW_NORMAL)
+            windows_priority(WINDOWS_IDLE if idle else WINDOWS_BELOW_NORMAL)
         else:
-            os.nice(POSIX_BACKGROUND_NICE)
+            os.nice(POSIX_IDLE_NICE if idle else POSIX_BACKGROUND_NICE)
     except Exception as exc:
         status, error = 'failed', repr(exc)
     record = dict(event=EVENT, pid=os.getpid(), process=mp.current_process().name, status=status, error=error)

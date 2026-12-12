@@ -22,13 +22,15 @@ def add_fire_inputs(raw: dict, row: dict, index: int) -> None:
     if index >= len(sides):
         return
     observed = sides[index]
+    if "placement_total" in observed:
+        raw["absolute_tsumo_count"] = observed["tsumo_count"]
     from src.chain_continuity import end_enabled, recheck_enabled
     if end_enabled() or recheck_enabled():
         raw.update(chain=deepcopy(observed.get('chain')),
                    continuity_next=observed.get('next_pair'), continuity_dnext=observed.get('dnext_pair'),
-                   tsumo_count=observed.get('tsumo_count'), landing_diag=observed.get('landing_diag'))
+                   tsumo_count=observed.get('placement_total', observed.get('tsumo_count')), landing_diag=observed.get('landing_diag'))
     if os.environ.get('PUYO_CHAIN_SPLIT_PLACE') == '1':
-        raw['tsumo_count'] = observed.get('tsumo_count')
+        raw['tsumo_count'] = observed.get('placement_total', observed.get('tsumo_count'))
     formula = observed.get('formula') or {}
     raw['raw_cnn_board'] = deepcopy(observed.get('raw_cnn_board'))
     raw['formula'] = dict(valid=formula.get('valid', False), product=formula.get('product'))
@@ -36,8 +38,11 @@ def add_fire_inputs(raw: dict, row: dict, index: int) -> None:
 
 class CaptureEx:
     def __init__(self) -> None:
+        from .live_retr_position_fallback import enabled as position_fallback_enabled
+
         self.boards: list = [None, None]
         self.queues: list = [(None, None), (None, None)]
+        self.position_fallback = position_fallback_enabled()
 
     def capture(self, result: Any, frame: Any, row: dict) -> dict:
         from .live_v49f_capture import raw_side
@@ -62,7 +67,10 @@ class CaptureEx:
                 # (24l で相手が連鎖中の 36.5%)。テープには毎コマの値を別の鍵で渡し、確定はテープ自身が行う。
                 side.update(tape_next_pair=side.get('next_pair'), tape_dnext_pair=side.get('dnext_pair'))
             raw.append(dict(side, next_pair=self.queues[index][0], dnext_pair=self.queues[index][1]))
-        return dict(t=frame.media_sec, game=row['game_idx'], raw=raw)
+        output = dict(t=frame.media_sec, game=row['game_idx'], raw=raw)
+        if self.position_fallback and getattr(frame, 'dropped_before', 0) > 0:
+            output['retr_position_dropped'] = True
+        return output
 
 
 def capture(owner: Any, result: Any, frame: Any, row: dict, epoch: Any) -> None:

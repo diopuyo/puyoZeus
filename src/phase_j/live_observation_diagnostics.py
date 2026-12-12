@@ -24,7 +24,12 @@ def recognition_diagnostics(pipe: Any) -> dict[str, Any]:
     death = getattr(inputs, 'terminal', None)
     detector = getattr(owner, '_match_end_detector', None)
     result = getattr(detector, 'last_detection', None)
+    observation = getattr(pipe, 'result_observation', None)
+    detail = ({'result_times': observation.fields(),
+               'pair_lock_started': getattr(detector, 'lock_started_t', None)}
+              if observation is not None and 'TRACE' in observation.flags else {})
     return dict(
+        **detail,
         observed_death=None if death is None else dict(
             scores=list(death.scores), streak=list(death.streak), frames=death.frames,
             fast=death.fast, full_matches=list(death.full_matches), local_hits=list(death.local_hits)),

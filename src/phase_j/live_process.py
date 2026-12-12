@@ -44,9 +44,13 @@ class NoticeDeltaCodec:
         values = {'root': {f.name: getattr(result, f.name) for f in fields(result)
                            if f.name not in ('p1', 'p2')}, 'pipeline': notice.pipeline}
         for side in ('p1', 'p2'):
-            for field in fields(getattr(result, side)):
+            value = getattr(result, side)
+            for field in fields(value):
                 if field.name in NOTICE_FIELDS:
-                    values[side + '.' + field.name] = getattr(getattr(result, side), field.name)
+                    values[side + '.' + field.name] = getattr(value, field.name)
+            key = side + '.verified_chain_end'
+            if value.verified_chain_end is not None or key in self.previous:
+                values[key] = value.verified_chain_end
         serialized = {key: pickle.dumps(value, protocol=PROTOCOL) for key, value in values.items()}
         delta = {key: value for key, value in serialized.items() if self.previous.get(key) != value}
         self.previous = serialized
@@ -234,7 +238,7 @@ def send_notices(queue: Any, cancel: Any, pipe: Any, source: Any, latest_frame: 
             notice = recognize_frame(pipe, frame)
         from .live_degrade import feedback_event
         feedback_event(source, notice)
-        ready = getattr(pipe, 'publishing_ready', True)
+        ready = notice.ready_for_publication(pipe)
         if frame.media_sec-last_progress >= PROGRESS_PERIOD_SEC:
             queue.put(('progress', dict(t_sec=frame.media_sec, dropped=source.dropped)))
             last_progress = frame.media_sec

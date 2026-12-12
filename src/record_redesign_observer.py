@@ -92,6 +92,8 @@ class RecordObserver:
         history.active = dict(fire_id=f'{row["game_idx"]}:{side["side"]}:{history.sequence}',
                               trigger_sec=trigger, pre=pre, steps=[],
                               tsumo_at_start=side["tsumo_count"])
+        if "placement_total" in side:
+            history.active["placement_total_at_start"] = side["placement_total"]
         return self._event(row, side["side"], "fire_start", **history.active,
                            chain_before=event["before_board"] if event else None,
                            quality="candidate_not_ground_truth")
@@ -106,10 +108,13 @@ class RecordObserver:
         consumed = None if delta is None else -delta
         erased = sum(s["erased"] for s in steps) if steps else None
         history.active = None
+        last = side.get("placement_total", side["tsumo_count"])
+        first = active.get("placement_total_at_start", active["tsumo_at_start"])
+        intervening = last - first if first is not None and last is not None else None
         return self._event(row, side["side"], "fire_complete", **active,
                            post_board=side["confirmed_board"], consumed_board_delta=consumed,
                            consumed_formula=erased, board_formula_equal=None if consumed is None or erased is None else consumed == erased,
-                           intervening_tsumo=side["tsumo_count"]-active["tsumo_at_start"],
+                           intervening_tsumo=intervening,
                            quality="candidate_not_ground_truth")
 
     def _side(self, row: dict, side: dict) -> list[dict]:
@@ -155,11 +160,13 @@ class RecordObserver:
                     ojama_phase_seen=history.ojama_entry is not None,
                     ledger_drain_delta=side["ledger_dropped"]-old["ledger_dropped"],
                     quality="net_increment_not_gross_count"))
-        if side["landing_diag"] is not None or (old is not None and side["tsumo_count"] > old["tsumo"]):
+        total = side.get("placement_total", side["tsumo_count"])
+        increased = old is not None and old["tsumo"] is not None and total is not None and total > old["tsumo"]
+        if side["landing_diag"] is not None or increased or side.get("placement_delta"):
             events.append(self._event(row, side["side"], "placement_signal",
                 tsumo_count=side["tsumo_count"], next_slide=side["next_slide_motion"],
                 landing_diag=side["landing_diag"]))
         history.stable = dict(board=board, t_sec=row["t_sec"], frame=row["frame"],
-                              tsumo=side["tsumo_count"], ledger_dropped=side["ledger_dropped"])
+                              tsumo=total, ledger_dropped=side["ledger_dropped"])
         history.ojama_entry = None
         return events

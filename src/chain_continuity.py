@@ -68,6 +68,8 @@ class ChainBoundary:
         self._placement(t, side)
         queue = pair(side.get('continuity_next', side.get('next_pair'))) + pair(side.get('continuity_dnext', side.get('dnext_pair')))
         self._next(t, queue, side, valid)
+        if side.get('verified_chain_end') in ('next', 'tsumo'):
+            self.t, self.kind = t, side['verified_chain_end']
         board = clean(side.get('confirmed_board'))
         raw = clean(side.get('raw_cnn_board'))
         if board is not None and raw is not None:
@@ -92,7 +94,7 @@ class ChainBoundary:
 
     def _placement(self, t: float, side: dict) -> None:
         from src.fire_board import clean
-        count = side.get('tsumo_count')
+        count = side.get('placement_total', side.get('tsumo_count'))
         if count is not None and self.count is not None and count > self.count and side.get('landing_diag'):
             self.placement_t = t
         board, raw = clean(side.get('confirmed_board')), clean(side.get('raw_cnn_board'))
@@ -114,7 +116,7 @@ class ChainBoundary:
         self.placement_board = board
 
     def _next(self, t: float, queue: tuple[int, ...], side: dict, valid: bool) -> None:
-        count = side.get('tsumo_count')
+        count = side.get('placement_total', side.get('tsumo_count'))
         placed = count is not None and self.count is not None and int(count) > self.count
         if count is not None:
             self.count = int(count)

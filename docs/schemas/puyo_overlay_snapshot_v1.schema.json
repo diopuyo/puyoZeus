@@ -605,6 +605,31 @@
           "enum": ["verifying", "frozen", "no_puyo_screen", "overlay_feedback", "calibrating", "ready"]
         },
         "calibration_progress": {"type": "integer", "minimum": 0, "maximum": 100},
+        "side_observations": {
+          "type": "object", "required": ["1P", "2P"], "additionalProperties": false,
+          "patternProperties": {"^[12]P$": {
+            "type": "object", "required": ["score", "formula", "hold_reason"],
+            "additionalProperties": false,
+            "properties": {
+              "score": {"type": ["integer", "null"], "minimum": 0},
+              "formula": {
+                "type": ["object", "null"], "required": ["left", "right", "product"],
+                "additionalProperties": false,
+                "properties": {
+                  "left": {"type": "integer"}, "right": {"type": "integer"},
+                  "product": {"type": "integer"}
+                }
+              },
+              "hold_reason": {"enum": [null, "scene_side_unconfirmed"]}
+            },
+            "allOf": [
+              {"if": {"properties": {"hold_reason": {"type": "string"}}},
+               "then": {"properties": {"score": {"type": "null"}, "formula": {"type": "null"}}}},
+              {"if": {"properties": {"formula": {"type": "object"}}},
+               "then": {"properties": {"score": {"type": "null"}}}}
+            ]
+          }}
+        },
         "score_roi_alignment": {
           "type": "object", "required": ["1P", "2P"], "additionalProperties": false,
           "patternProperties": {"^[12]P$": {

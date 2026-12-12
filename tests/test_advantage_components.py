@@ -132,6 +132,54 @@ def test_forecast_delivery_drains_pending() -> None:
     assert abs(v1) < abs(v0)  # 配送で pending 減 → 信号が0へ
 
 
+@pytest.mark.parametrize('scores,missing,sign', [
+    ((0, 4200), (None, 8), -1),
+    ((4200, 0), (8, None), 1),
+])
+def test_forecast_delivery_resumes_from_last_known_tsumo(
+    scores: tuple[int, int], missing: tuple[int | None, int | None], sign: int,
+) -> None:
+    tracker = RealtimeForecastTracker()
+    tracker.update(0, 0, 7, 7)
+    assert tracker.update(*scores, *missing) == pytest.approx(sign * 84.0)
+    assert tracker.update(*scores, *missing) == pytest.approx(sign * 84.0)
+    assert tracker.update(*scores, 8, 8) == pytest.approx(sign * 42.0)
+
+
+def test_forecast_delivery_starts_at_first_known_tsumo() -> None:
+    tracker = RealtimeForecastTracker()
+    tracker.update(0, 0, None, None)
+    assert tracker.update(4200, 0, None, None) == pytest.approx(84.0)
+    assert tracker.update(4200, 0, 11, 12) == pytest.approx(84.0)
+    assert tracker.update(4200, 0, 11, 13) == pytest.approx(42.0)
+
+
+def test_forecast_delivery_accepts_decrease_at_match_boundary() -> None:
+    tracker = RealtimeForecastTracker()
+    tracker.update(0, 0, 20, 20)
+    assert tracker.update(4200, 0, 20, 20) == pytest.approx(84.0)
+    assert tracker.update(0, 0, 0, 0) == 0.0
+    assert tracker.update(4200, 0, 0, 1) == pytest.approx(42.0)
+
+
+def test_forecast_delivery_with_legacy_tsumo_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import Counter
+    from src.recognition_pipeline import RecognitionPipeline
+
+    monkeypatch.setenv("PUYO_TSUMO_COUNT_FROM_NEXT", "0")
+    pipe = RecognitionPipeline.__new__(RecognitionPipeline)
+    # 旗 OFF の初期状態では予告を使う計数器が作られず、従来の Counter が使われる。
+    pipe._preview_count = None
+    pipe._tsumo_count_1p = Counter()
+    pipe._tsumo_count_2p = Counter()
+    tracker = RealtimeForecastTracker()
+    for score, placed, expected in ((0, 0, 0.0), (4200, 0, 84.0), (4200, 1, 42.0), (4200, 2, 0.0)):
+        pipe._tsumo_count_2p[1] = placed * 2
+        counts = tuple(pipe.tsumo_count(side) for side in ("1P", "2P"))
+        assert counts == (0, placed) and all(isinstance(count, int) for count in counts)
+        assert tracker.update(score, 0, *counts) == pytest.approx(expected)
+
+
 def test_forecast_offset_by_counter() -> None:
     """2P発火で1Pに pending。1Pが同等以上を発火(相殺)すると 1P pending が減る。"""
     ft = RealtimeForecastTracker()

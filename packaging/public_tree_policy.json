@@ -2711,7 +2711,7 @@
       "reason": "匿名化検証の入力・外部学習資産を比較する既存試験の入力。機械置換しない"
     },
     "tests/phase_j/test_live_verify_soft_hold.py": {
-      "sha256": "84579e8f3e61e5a54960d3cc803073029dd7c0ecec42c785daa445d1fb237d0c",
+      "sha256": "4d42fe4b41c69469cc816d117c53578abb0f796ed676d3b6c478280326f21b71",
       "reason": "匿名化検証の入力・外部学習資産を比較する既存試験の入力。機械置換しない"
     },
     "tests/phase_j/test_live_x_prefire.py": {

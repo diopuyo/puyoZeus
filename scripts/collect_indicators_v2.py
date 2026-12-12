@@ -923,7 +923,15 @@ def _drain_by_tsumo_delta(
         pipeline_key: "1P" または "2P" (pipeline.tsumo_count への key)。
         t_sec: 現在時刻 (秒)。
     """
+    from src.tsumo_count_next import placement
+    event = placement(pipeline, pipeline_key)
+    if event is not None:
+        if event[1]:
+            tracker.on_tsumo_settled(ojama_key, t_sec)
+        return
     curr_tsumo = pipeline.tsumo_count(pipeline_key)
+    if curr_tsumo is None:
+        return
     delta = curr_tsumo - side_tracker.prev_tsumo
     # 試合境界 (手数リセット) では delta < 0 になるため skip (会計は
     # on_state_transition の MENU/score減少検知で既にリセット済み)

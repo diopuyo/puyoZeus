@@ -21,18 +21,26 @@ EXCHANGE_NAMES = ('撃ち合いなし', '撃ち合い中')
 DIFF_NAMES = ('0〜2', '3〜5', '6〜9', '10 以上')
 TRANSFORM_SHA256 = '5bb39a21f8e3c7a50e104aba888835fd512005f0f78d9afeb76534c56a317585'
 TRANSFORM_PATH = Path(__file__).resolve().parents[1] / 'models/calibration/prob_temperature_v1.json'
+TRANSFORM_V2_SHA256 = '1f33fecf5abd2ca847d5a748400e2418ec68b759b7c53f52160e2c5f15759181'
+TRANSFORM_V2_PATH = TRANSFORM_PATH.with_name('prob_temperature_v2.json')
+V2_ENSEMBLE_SHA256 = '94359192fc8420a822925508e217fcc4908b25081686800d26e1235d26d83aed'
 ENV_ENABLED = 'PUYO_DISTRIBUTION_PROB_TEMPERATURE'
 
 
-def load_temperature(path: Path = TRANSFORM_PATH, enabled: bool | None = None) -> dict | None:
-    """ON なら起動時に読み、欠落・改変をその場でエラーにする。"""
+def load_temperature(path: Path = TRANSFORM_PATH, enabled: bool | None = None,
+                     *, ensemble_sha256: str | None = None) -> dict | None:
+    """モデル組に対応する温度を起動時に読み、欠落・改変を検出する。"""
     if enabled is None:
         enabled = os.environ.get(ENV_ENABLED, str(int(
             production_config.DISTRIBUTION_PROB_TEMPERATURE))) == '1'
     if not enabled:
         return None
+    expected_sha256 = TRANSFORM_SHA256
+    if ensemble_sha256 == V2_ENSEMBLE_SHA256:
+        path = TRANSFORM_V2_PATH if path == TRANSFORM_PATH else path
+        expected_sha256 = TRANSFORM_V2_SHA256
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != TRANSFORM_SHA256:
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise ValueError(f'勝率の温度 JSON の SHA256 が一致しません: {path}')
     return json.loads(raw)
 

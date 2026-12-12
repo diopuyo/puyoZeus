@@ -134,6 +134,7 @@ class EnsembleManifest:
     path: Path
     aggregate: str
     members: tuple[MemberSpec, ...]
+    sha256: str | None = None
 
     def member_path(self, spec: MemberSpec) -> Path:
         return self.path.parent / spec.name
@@ -160,7 +161,8 @@ def read_manifest(path: Path) -> EnsembleManifest:
     """マニフェスト JSON を読んで形を検査する (モデルのファイルは開かない)。"""
     path = Path(path)
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        raw = path.read_bytes()
+        data = json.loads(raw.decode('utf-8-sig'))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise EnsembleError(f'アンサンブルのマニフェストが JSON として読めません: {path} ({error})') from error
     if not isinstance(data, dict) or set(data) != {'format', 'aggregate', 'members'}:
@@ -175,7 +177,7 @@ def read_manifest(path: Path) -> EnsembleManifest:
     members = tuple(_member_spec(i, item) for i, item in enumerate(items))
     if len({spec.name for spec in members}) != len(members):
         raise EnsembleError('マニフェストの members.name に重複があります')
-    return EnsembleManifest(path, data['aggregate'], members)
+    return EnsembleManifest(path, data['aggregate'], members, hashlib.sha256(raw).hexdigest())
 
 
 def verify_member_files(manifest: EnsembleManifest) -> None:

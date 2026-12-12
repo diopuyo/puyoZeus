@@ -6,7 +6,7 @@ from queue import Empty
 from time import perf_counter
 from typing import Any
 
-from .live_ex_async import CLOSE_SEC, POLL_SEC, _State, _compute
+from .live_ex_async import CLOSE_SEC, POLL_SEC, _State, _compute, submit_counter_input
 
 COMPUTE_WORKERS = 2
 
@@ -128,7 +128,8 @@ def close_workers(state: FireFirstState, workers: list[Any]) -> None:
     state.outputs.put(dict(kind='counts', counts=dict(state.counts)))
 
 
-def serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
+def serve(inputs: Any, outputs: Any, settings: dict, stop: Any,
+          counter_channel: tuple[Any, Any] | None = None) -> None:
     from src.phase_j.live_power import apply_power_policy
     apply_power_policy()
     from src.phase_j.live_priority import lower_background
@@ -137,6 +138,8 @@ def serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
     os.environ['PUYO_EX_RETR'] = '0'
     connections, workers = start_workers(settings)
     state = FireFirstState(settings, connections, outputs)
+    if counter_channel is not None:
+        counter_channel[0].cancel_join_thread()
     try:
         while not stop.is_set():
             try:
@@ -150,6 +153,8 @@ def serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
             if stop.is_set():
                 break
             state.pump()
+            if counter_channel is not None and request is not False:
+                submit_counter_input(counter_channel, request)
             if any(not worker.is_alive() for worker in workers):
                 raise RuntimeError('EX計算子の終了')
     except Exception as exc:

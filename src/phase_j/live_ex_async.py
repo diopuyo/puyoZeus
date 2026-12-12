@@ -21,14 +21,8 @@ def _compute(connection: Any, settings: dict) -> None:
     apply_power_policy()
     from src.phase_j.live_priority import lower_background
     lower_background()
-    from .live_24h_config import validate_retr_second
-    second = validate_retr_second(settings.get('retr_second', False), settings.get('retr', False))
-    os.environ['PUYO_RETR_SECOND'] = str(int(second))
-    from .live_retr_v2_config import configure_child
-    configure_child(settings)
-    os.environ['PUYO_EX_RETR'] = '1' if settings.get('retr', False) else '0'
-    os.environ['PUYO_EX_XC'] = '1' if settings.get('xc', False) else '0'
-    os.environ['PUYO_RETR_H_FORECAST'] = '1' if settings.get('retr_h_forecast', False) else '0'
+    from .live_retr_v2_config import configure_retr_worker
+    configure_retr_worker(settings)
     engine, epoch = None, None
     try:
         if settings.get('xc', False) and not settings.get('retr', False):
@@ -114,7 +108,8 @@ class _State:
             self.counts['executed'] += int(request['fight'])
 
 
-def _serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
+def _serve(inputs: Any, outputs: Any, settings: dict, stop: Any,
+           counter_channel: tuple[Any, Any] | None = None) -> None:
     from src.phase_j.live_power import apply_power_policy
     apply_power_policy()
     from src.phase_j.live_priority import lower_background
@@ -126,6 +121,8 @@ def _serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
     worker.start()
     remote.close()
     state = _State(settings, local, outputs)
+    if counter_channel is not None:
+        counter_channel[0].cancel_join_thread()
     try:
         while not stop.is_set():
             try:
@@ -139,6 +136,8 @@ def _serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
             if stop.is_set():
                 break
             state.pump()
+            if counter_channel is not None and request is not False:
+                submit_counter_input(counter_channel, request)
             if not worker.is_alive():
                 raise RuntimeError(f'EX計算子の終了: {worker.exitcode}')
     except Exception as exc:
@@ -159,6 +158,13 @@ def _serve(inputs: Any, outputs: Any, settings: dict, stop: Any) -> None:
         outputs.put(dict(kind='counts', counts=dict(state.counts)))
 
 
+def submit_counter_input(channel: tuple[Any, Any], request: dict) -> None:
+    """通常の EX を要求した後、全通知を独立した返し計算へ渡す。"""
+    inputs, stop = channel
+    if not stop.is_set():
+        inputs.put((request['packet'], request['epoch'], request['serial']))
+
+
 def join_draining(process: Any, drain: Any, timeout: float) -> None:
     """子の終了を timeout 秒まで待つ。待つ間も drain で子の出力を受け取り続ける。"""
     deadline = perf_counter() + timeout
@@ -172,7 +178,7 @@ class AsyncEx:
 
     fresh_sec: float = MAX_AGE_SEC
 
-    def __init__(self, settings: dict) -> None:
+    def __init__(self, settings: dict, counter_channel: tuple[Any, Any] | None = None) -> None:
         self.fresh_sec = validate_ex_fresh_sec(settings.get('ex_fresh_sec', MAX_AGE_SEC))
         ctx = mp.get_context('spawn')
         self.inputs, self.outputs = ctx.Queue(), ctx.Queue()
@@ -181,8 +187,10 @@ class AsyncEx:
         if settings.get('ex_fire_first', False):
             from .live_ex_fire_first import serve
             target = serve
-        self.process = ctx.Process(target=target, args=(self.inputs, self.outputs, settings, self.stop),
-                                   name='live-ex-state')
+        arguments = (self.inputs, self.outputs, settings, self.stop)
+        if counter_channel is not None:
+            arguments += (counter_channel,)
+        self.process = ctx.Process(target=target, args=arguments, name='live-ex-state')
         self.process.start()
         self.serial, self.epoch = 0, None
         self.key, self.latest, self.error = None, None, None

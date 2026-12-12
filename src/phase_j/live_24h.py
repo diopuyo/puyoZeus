@@ -13,6 +13,8 @@ from .live_24h_model import LEARNING_COLUMNS, RETR_COLUMNS, SECOND_COLUMNS, XC_C
 from .live_ex_delay import DelayedAsyncEx
 from .live_ex_hold import HOLD_SEC
 from .live_xc_fill_frac import XC_FILL_FRAC_COLUMNS, fill_fractions
+from src.b3_counter_x2d import CounterForecast, FC_COLUMNS, RETD_COLUMNS, RETD_MISSING, RetDResult, X2D_COLUMNS
+from src.production_config import counter_x2d_cols_enabled
 from src.prob_temperature import TRANSFORM_PATH, apply_temperature, load_temperature
 from src.counter_fire_shift import CounterFireShift, load_shift
 from src.midgame_board_layer import load_layer
@@ -29,7 +31,10 @@ class Live24h:
                  counter_fire_shift_enabled: bool | None = None,
                  midgame_board_layer_enabled: bool | None = None) -> None:
         self.ama = ama_enabled() if use_ama is None else use_ama
-        self.temperature = load_temperature(temperature_path, temperature_enabled)
+        self.model = load_model(Path(os.environ[ENV_MODEL])) if self.ama and model is None else model
+        manifest = getattr(self.model, 'manifest', None) if self.ama else None
+        self.temperature = load_temperature(temperature_path, temperature_enabled,
+                                            ensemble_sha256=getattr(manifest, 'sha256', None))
         self.counter_fire_shift = CounterFireShift(load_shift(enabled=counter_fire_shift_enabled))
         if self.counter_fire_shift.model is not None and self.temperature is None:
             raise ValueError('撃ち返し補正には24層温度較正を有効にしてください')
@@ -40,9 +45,7 @@ class Live24h:
         from .live_ex_arrival_hold import create as create_arrival_hold
         self.arrival_hold = create_arrival_hold(self.ama)
         self.media_t: float | None = None
-        self.model = model
         self.ex_columns = LEARNING_COLUMNS
-        from ._live_ex_frozen.src.dl1k_retr import VISIBLE_COLUMNS, visible_enabled
         self.fill_frac_columns: tuple[str, ...] = ()
         self.epoch: Any = None
         self.game: int | None = None
@@ -52,22 +55,13 @@ class Live24h:
         self.last = dict(model_source='C2+EX' if self.ama else 'C2',
                          missing_reason='not_completed' if self.ama else 'ama_off')
         self.audit = (output / 'live_24h.jsonl').open('x', encoding='utf-8')
+        self.counter_x2d: CounterForecast | None = None
+        self.counter_model_columns: frozenset[str] = frozenset()
+        self.counter_reads_retd = False
+        self.counter_return: RetDResult | None = None
         try:
             if self.ama:
-                self.model = model if model is not None else load_model(Path(os.environ[ENV_MODEL]))
-                columns = {c for part in ('static', 'exchange')
-                           for c in getattr(getattr(self.model, part, None), 'columns', ())}
-                self.fill_frac_columns = tuple(c for c in XC_FILL_FRAC_COLUMNS if c in columns)
-                if self.fill_frac_columns:
-                    columns.update(XC_COLUMNS)
-                self.ex_columns += tuple(c for c in (*RETR_COLUMNS, *SECOND_COLUMNS, *XC_COLUMNS) if c in columns)
-                from .live_retr_use_cols import USE_COLUMNS, enabled as use_cols_enabled
-                use_columns = tuple(c for c in USE_COLUMNS if c in columns)
-                if use_columns and not use_cols_enabled():
-                    raise ValueError('このモデルには返しの使う時点の列 (PUYO_RETR_USE_COLS=1) が必要です')
-                self.ex_columns += use_columns
-                if visible_enabled():
-                    self.ex_columns += VISIBLE_COLUMNS
+                self._configure_model_columns()
                 settings = settings if settings is not None else ex_settings()
                 self.worker = worker_factory(settings)
             self.settings = dict(settings or {})
@@ -77,9 +71,35 @@ class Live24h:
             self.audit.close()
             raise
 
+    def _configure_model_columns(self) -> None:
+        from ._live_ex_frozen.src.dl1k_retr import VISIBLE_COLUMNS, visible_enabled
+        from .live_retr_use_cols import USE_COLUMNS, enabled as use_cols_enabled
+
+        columns = {c for part in ('static', 'exchange')
+                   for c in getattr(getattr(self.model, part, None), 'columns', ())}
+        self.fill_frac_columns = tuple(c for c in XC_FILL_FRAC_COLUMNS if c in columns)
+        if self.fill_frac_columns:
+            columns.update(XC_COLUMNS)
+        self.ex_columns += tuple(c for c in (*RETR_COLUMNS, *SECOND_COLUMNS, *XC_COLUMNS) if c in columns)
+        use_columns = tuple(c for c in USE_COLUMNS if c in columns)
+        if use_columns and not use_cols_enabled():
+            raise ValueError('このモデルには返しの使う時点の列 (PUYO_RETR_USE_COLS=1) が必要です')
+        self.ex_columns += use_columns
+        if visible_enabled():
+            self.ex_columns += VISIBLE_COLUMNS
+        self.counter_model_columns = frozenset(columns.intersection(X2D_COLUMNS))
+        self.counter_reads_retd = bool(self.counter_model_columns.intersection(RETD_COLUMNS))
+        if counter_x2d_cols_enabled():
+            self.counter_x2d = CounterForecast()
+        elif self.counter_model_columns:
+            raise ValueError('このモデルには返しの列 (PUYO_COUNTER_X2D_COLS=1) が必要です')
+
     def update(self, frame: dict, epoch: int, captured_at: float) -> None:
         if epoch != self.epoch or frame['game_idx'] != self.game:
             self.base_result, self.signature = None, None
+            if getattr(self, 'counter_x2d', None) is not None:
+                self.counter_x2d = CounterForecast()
+                self.counter_return = None
             if getattr(self, 'counter_fire_shift', None) is not None:
                 self.counter_fire_shift.reset()
             if getattr(self, 'midgame_board_layer', None) is not None:
@@ -131,6 +151,12 @@ class Live24h:
         scenarios = selected_values(self, extra, result['t_sec'], result.get('row'))
         if scenarios:
             values[SCENARIOS] = scenarios
+        if getattr(self, 'counter_reads_retd', False):
+            source = self.counter_return
+            retd = RETD_MISSING if source is None else source.columns()
+            values.update(retd)
+            for scenario in scenarios:
+                scenario['values'].update(retd)
         return values, signature, reason
 
     def select_xc(self, values: dict, t: float, extra: dict | None) -> dict:
@@ -145,20 +171,30 @@ class Live24h:
             return weighted_infer(self, row, values)
         return self.infer_single(row, values)
 
+    def inference_row(self, row: dict, values: dict) -> dict:
+        """学習時の列名に合わせ、候補行は同じ発火前の基準で計算する。"""
+        values.update(fill_fractions(values, self.fill_frac_columns))
+        merged = dict(row, **values)
+        columns = getattr(self, 'counter_model_columns', None)
+        if columns:
+            for name in RETD_COLUMNS:
+                if name not in columns:
+                    merged.pop(name, None)
+            if columns.intersection(FC_COLUMNS):
+                merged.update((k, v) for k, v in self.counter_x2d.values(row).items() if k in columns)
+        return merged
+
     def infer_single(self, row: dict, values: dict) -> float:
         # 推論中に xc が失効した場合も、欠測にした元の列から作り直す。
-        values.update(fill_fractions(values, self.fill_frac_columns))
-        probability = self.model.predict_row(dict(row, **values))
+        merged = self.inference_row(row, values)
+        probability = self.model.predict_row(merged)
         if not math.isfinite(probability) or not 0 <= probability <= 1:
             raise ValueError('24hモデルの予測が有限な確率ではありません')
-        return apply_temperature(float(probability), dict(row, **values), self.temperature)
+        return apply_temperature(float(probability), merged, self.temperature)
 
     def infer_candidates(self, rows: list[dict], values: list[dict]) -> list[float]:
         from .live_light_batch import predict_rows
-        merged = []
-        for row, extra in zip(rows, values):
-            extra.update(fill_fractions(extra, self.fill_frac_columns))
-            merged.append(dict(row, **extra))
+        merged = [self.inference_row(row, extra) for row, extra in zip(rows, values)]
         probabilities = predict_rows(self.model, merged)
         if len(probabilities) != len(merged) or any(
                 not math.isfinite(value) or not 0 <= value <= 1 for value in probabilities):
@@ -166,10 +202,30 @@ class Live24h:
         return [apply_temperature(float(value), row, self.temperature)
                 for value, row in zip(probabilities, merged)]
 
+    def _set_base_result(self, result: dict) -> None:
+        counter = getattr(self, 'counter_x2d', None)
+        if counter is not None and self.base_result is not result:
+            counter.observe(result['row'])
+            select = getattr(self.worker, 'retd_available', None)
+            self.counter_return = None if select is None else select(result)
+        self.base_result = result
+
+    def _learning_values(self, row: dict, values: dict) -> dict:
+        counter = getattr(self, 'counter_x2d', None)
+        if counter is None:
+            return values
+        learning = {k: v for k, v in values.items() if k not in RETD_COLUMNS}
+        learning.update(counter.values(row))
+        source = self.counter_return
+        learning.update(RETD_MISSING if source is None else source.columns())
+        self.selection_audit['retD_source'] = None if source is None else dict(
+            index=source.index, input_t=source.input_t, eligible_t=source.eligible_t)
+        return learning
+
     def predict(self, result: dict) -> float:
         if not self.ama:
             return result['raw_probability']
-        self.base_result = result
+        self._set_base_result(result)
         started = self.clock()
         values, signature, reason = self.selection(result)
         probability = self.infer(result['row'], values)
@@ -208,8 +264,9 @@ class Live24h:
                          ex_request=signature, ex_inference_ms=(self.clock()-started)*MS)
         if values.get('_light_scenarios'):
             self.last['light_posterior'] = self.light_audit
+        learning = self._learning_values(result['row'], values)
         self.write(dict(kind='prediction', frame=result['frame'], t_sec=result['t_sec'],
-                        raw_probability=probability, learning=values,
+                        raw_probability=probability, learning=learning,
                         **self.selection_audit, **self.last, **hold_audit))
         self.flush_events()
         return shown

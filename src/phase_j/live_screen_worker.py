@@ -64,6 +64,10 @@ class ScreenWorker:
             return None
         return future.result()
 
+    def check_current(self, image: Any, captured_at: float, size: Any) -> bool:
+        """通常の検証と同じスレッドで、現在の画像を確かめる。"""
+        return self.pool.submit(self._verify, image, captured_at, self.generation, size).result().passed
+
     def close(self) -> None:
         self.invalidate()
         self.pool.shutdown(wait=True, cancel_futures=True)
@@ -84,6 +88,8 @@ class AsyncScreenState:
         self.latest_result: ScreenResult | None = None
         self.wait_initial = wait_initial
         self.application_delay_sec = 0.0
+        self.period_elapsed: Callable[[float, float, float], bool] = (
+            lambda now, previous, period: now-previous >= period)
 
     def update(self, image: Any, size: Any, captured: float, transport_ready: bool) -> tuple[bool, int]:
         changed = self.size is not None and self.size != size
@@ -101,7 +107,7 @@ class AsyncScreenState:
             self.failure = result.failure
             self.application_delay_sec = max(0.0, captured-result.captured_at)
         period = entry.verification_period(self.verified, self.period, self.entry_fast_retry)
-        if transport_ready and not changed and captured-self.last_verify >= period:
+        if transport_ready and not changed and self.period_elapsed(captured, self.last_verify, period):
             if self.worker.submit(image, captured, size):
                 self.last_verify = captured
                 if not self.verified and self.wait_initial:
@@ -113,6 +119,14 @@ class AsyncScreenState:
                     self.feedback = self.latest_result.feedback
                     self.failure = self.latest_result.failure
         return self.verified, self.fail_streak
+
+    def check_current(self, image: Any, captured: float, size: Any) -> bool:
+        """元位置の公開判定に現在の画面を使い、定期検証の時刻は保つ。"""
+        if self.latest_result is not None and self.latest_result.captured_at == captured:
+            return self.latest_result.passed
+        if self.last_verify == captured and self.worker.future is not None:
+            return self.worker.future.result().passed
+        return self.worker.check_current(image, captured, size)
 
     def close(self) -> None:
         self.worker.close()

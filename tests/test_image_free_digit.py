@@ -167,3 +167,30 @@ def test_instances_share_model_and_cell_memo(tmp_path, monkeypatch) -> None:
     assert calls == [3] and np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
     joblib.dump(model, tmp_path / 'other.joblib')
     assert module.ImageFreeScoreOcr(tmp_path / 'other.joblib')._digit_memo is not first._digit_memo   # 別のファイルは別
+
+def test_raw_glyph_result_reaches_tracker_and_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from src.score_glyph_retry import score_band
+    from src.score_ocr import ScoreTracker
+
+    monkeypatch.setenv("PUYO_SCORE_GLYPH_RETRY", "1")
+    reader = ImageFreeScoreOcr(model_file(tmp_path, 5))
+    image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    cell = score_band(image, 0)[:, 280:344]
+    cv2.rectangle(cell, (15, 22), (48, 70), (255, 255, 255), -1)
+    cv2.circle(cell, (31, 58), 7, (0, 0, 0), -1)
+    expected = 55555556
+    assert reader.read_side(image, "1P")[0] == expected
+    assert reader.read(image).score_1p == expected
+    detail = reader.read_side_detail(image, "1P")
+    assert detail[0] == expected and detail[2][-1] == 6
+    assert reader.read_batch([image])[0][0][0] == detail
+    assert ScoreTracker("1P", reader).update(image).cur_score == expected
+    assert reader.read_side_detail_at_offset(image, "1P", 0, 0)[0] == 55555555
+    reader.allow_score_retry = False
+    assert reader.read_side(image, "1P")[0] == 55555555
+    reader.allow_score_retry = True
+    monkeypatch.delenv("PUYO_SCORE_GLYPH_RETRY")
+    assert reader.read_side(image, "1P")[0] == 55555555
+    assert reader.read_batch([image])[0][0][0][0] == 55555555

@@ -1634,6 +1634,7 @@ def _drive_ojama_accounting_lean(
     tsumo_count_1p: int | None,
     tsumo_count_2p: int | None,
     t_sec: float,
+    placements: tuple[tuple[int, bool], tuple[int, bool]] | None = None,
 ) -> OjamaAccountSnapshot:
     """OjamaAccountingTracker を毎処理フレーム駆動し、現在の snapshot を返す。
 
@@ -1656,6 +1657,11 @@ def _drive_ojama_accounting_lean(
     """
     tracker.on_state_transition("p1", prev_bstate_p1, p1.state, p1.score, t_sec)
     tracker.on_state_transition("p2", prev_bstate_p2, p2.state, p2.score, t_sec)
+    if placements is not None:
+        for key, (_, advanced) in zip(("p1", "p2"), placements):
+            if advanced:
+                tracker.on_tsumo_settled(key, t_sec)
+        return tracker.get_snapshot(t_sec)
     _drain_ojama_by_tsumo_delta_lean(tracker, "p1", state_p1, tsumo_count_1p, t_sec)
     _drain_ojama_by_tsumo_delta_lean(tracker, "p2", state_p2, tsumo_count_2p, t_sec)
     return tracker.get_snapshot(t_sec)
@@ -2402,6 +2408,9 @@ def collect_lean(
         # 試合開始からの確定ツモ設置数 (2026-08-12 追加、着地イベント代理指標用)。
         # pipeline が tsumo_count 未対応 (フェイク等) の場合は None のまま
         # (後方互換: _process_side_lean 側で TSUMO_COUNT_UNKNOWN に埋められる)。
+        from src.tsumo_count_next import placement
+        events = tuple(placement(pipeline, side) for side in ("1P", "2P"))
+        placements = events if all(event is not None for event in events) else None
         get_tsumo_count = getattr(pipeline, "tsumo_count", None)
         tsumo_count_1p = get_tsumo_count("1P") if callable(get_tsumo_count) else None
         tsumo_count_2p = get_tsumo_count("2P") if callable(get_tsumo_count) else None
@@ -2415,7 +2424,7 @@ def collect_lean(
             ojama_tracker, state_p1, state_p2,
             prev_bstate_p1, prev_bstate_p2,
             result.p1, result.p2,
-            tsumo_count_1p, tsumo_count_2p, t_sec,
+            tsumo_count_1p, tsumo_count_2p, t_sec, placements,
         )
         prev_bstate_p1 = result.p1.state
         prev_bstate_p2 = result.p2.state
@@ -2474,7 +2483,7 @@ def collect_lean(
             next_pair=result.p1.next_pair, dnext_pair=result.p1.dnext_pair,
             chain_event=result.p1.chain_event, shared_game=shared_game,
             exclude_phantom=enable_phantom_board_guard,
-            tsumo_count=tsumo_count_1p,
+            tsumo_count=tsumo_count_1p, placement_total=placements[0][0] if placements else None,
             all_clear_pending=all_clear_pending_1p,
             ojama_net_balance=ojama_net_1p,
             ojama_forecast=ojama_forecast_1p,
@@ -2510,7 +2519,7 @@ def collect_lean(
             next_pair=result.p2.next_pair, dnext_pair=result.p2.dnext_pair,
             chain_event=result.p2.chain_event, shared_game=shared_game,
             exclude_phantom=enable_phantom_board_guard,
-            tsumo_count=tsumo_count_2p,
+            tsumo_count=tsumo_count_2p, placement_total=placements[1][0] if placements else None,
             all_clear_pending=all_clear_pending_2p,
             ojama_net_balance=ojama_net_2p,
             ojama_forecast=ojama_forecast_2p,
@@ -2910,6 +2919,7 @@ def _process_side_lean(
     # コマ番号。配信 (src/b3_live_queues.py) が刻みモードのときだけ「前回の観測 + 1 刻み」
     # を渡す。None なら従来どおり frame_idx で判定する (学習の収集は常に None = bit-identical)。
     move_window_frame_idx: int | None = None,
+    placement_total: int | None = None,
 ) -> None:
     """1 side の STABLE snapshot を蓄積する。指標計算は行わない。
 
@@ -3012,10 +3022,10 @@ def _process_side_lean(
     # 呼び出し順序はどちらが先でも良い (責務分離により相互干渉しない)。
     _update_physics_transition_marker(
         state, bstate, enable_physics_persistence_filter,
-        tsumo_count=tsumo_count,
+        tsumo_count=tsumo_count if placement_total is None else placement_total,
     )
     _update_move_scheduler(
-        state, next_pair, tsumo_count, bstate, frame_idx,
+        state, next_pair, tsumo_count if placement_total is None else placement_total, bstate, frame_idx,
         enable_move_segmented_recording,
     )
     # 連鎖中物理推論の配線 (2026-08-18): confirmed_board が None かつ

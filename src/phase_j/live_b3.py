@@ -15,7 +15,7 @@ from src.b3_live_display import B3Display
 from src.b3_realtime import RealtimeRows
 from src.b3_timing import TimingTable
 from src.b3_train_model import load_model
-from src.production_config import DISPLAY_FAST_EMA_DEFAULT
+from src.production_config import DISPLAY_FAST_EMA_DEFAULT, LIVE_B3_KEEP_GAME_IDX_ENV, RELEASE_LIVE_ENV_DEFAULTS
 
 ENV_ENABLED = 'PUYO_B3_JUDGMENT'
 DEFAULT_MODEL = Path('models/b3/model.joblib')
@@ -94,8 +94,13 @@ def _restore_game_boundary(pipe: Any, owner: Any, previous: Any) -> None:
     current.live_boundary = True
     current.live_entry_offsets = getattr(getattr(source, 'entry_score_alignment', None), 'offsets', {})
     key = getattr(getattr(source, 'screen_verifier', None), 'source_key', None)
+    previous_epoch = getattr(owner, '_b3_epoch', None)
+    # 画面の再確認で識別子が変わっても、同じ入力世代では試合境界の状態を引き継げる。
+    keep_boundary = (previous_epoch is not None and previous_epoch[0] == getattr(pipe, 'epoch', None)
+                     and os.environ.get(LIVE_B3_KEEP_GAME_IDX_ENV,
+                                        RELEASE_LIVE_ENV_DEFAULTS[LIVE_B3_KEEP_GAME_IDX_ENV]) == '1')
     if (previous is not None and getattr(owner, '_b3_game_source', None) is source
-            and getattr(owner, '_b3_source_key', None) == key):
+            and (getattr(owner, '_b3_source_key', None) == key or keep_boundary)):
         current.game = previous.game
         current.seen_positive = previous.seen_positive
         current.zero_latched = previous.zero_latched
@@ -124,7 +129,7 @@ def _ensure_observation(pipe: Any, owner: Any, epoch: tuple) -> None:
     owner._b3_epoch = epoch
 
 
-def capture(pipe: Any, result: Any, frame: Any, counts: tuple[int, int]) -> tuple | None:
+def capture(pipe: Any, result: Any, frame: Any, counts: tuple[int | None, int | None]) -> tuple | None:
     """認識processで画像の生存中に取得する。OFFなら追加読取・import無し。"""
     if os.environ.get(ENV_ENABLED) != '1':
         return None
@@ -139,7 +144,18 @@ def capture(pipe: Any, result: Any, frame: Any, counts: tuple[int, int]) -> tupl
         owner._b3_capture.ocr._region_offsets = dict(owner._score_ocr._region_offsets)
     scores = shared_scores(owner, owner._b3_capture.ocr, frame)
     options = {} if scores is None else dict(scores=scores)
+    from src.tsumo_count_next import placement
+    pair = tuple(placement(owner, side) for side in ('1P', '2P'))
+    if all(event is not None for event in pair):
+        options['placements'] = pair
     row, events = owner._b3_capture.update(result, frame.image, frame.index, frame.media_sec, counts, **options)
+    if os.environ.get('PUYO_RECORD_SCORE_SOURCE') == '1':
+        from src.score_observation_source import from_frame
+        readings = getattr(owner, '_live_raw_scores', None)
+        for index, side in enumerate(row['sides']):
+            tracker = getattr(owner, '_score_tracker_' + ('1p', '2p')[index], None)
+            side.update(from_frame(readings, frame.index, frame.media_sec, index, side['score'],
+                                   getattr(tracker, 'last_score', None)))
     if getattr(owner._b3_capture, 'live_boundary', False):
         verifier = getattr(owner._b3_game_source, 'screen_verifier', None)
         row['continuity_source'] = getattr(verifier, 'source_key', None)
@@ -382,6 +398,8 @@ class LiveB3:
 
     def submit_ex_early(self, notice: Any) -> None:
         """評価のイベント待ちより先に、同じ通知・世代で一度だけ要求する。"""
+        if getattr(notice,'side_observations',()):
+            return
         unified = getattr(self, 'live24h', None)
         if unified is None or not unified.settings.get('early_submit', False) or not unified.ama:
             return
@@ -422,6 +440,8 @@ class LiveB3:
             self.live24h.update(frame, self.generation, notice.captured_at)
 
     def update(self, notice: Any, overlay: Any) -> None:
+        if getattr(notice,'side_observations',()):
+            return
         if notice.b3 is None:
             raise ValueError('B3有効時の認識観測がありません')
         frame, events, queues, epoch = notice.b3
@@ -495,7 +515,8 @@ class LiveB3:
         if valid:
             self.result_frame = result['frame']
             if result['error'] is None:
-                self.display.prediction(result['raw_probability'], result['mode'], result['t_sec'])
+                self.display.prediction(result['raw_probability'], result['mode'], result['t_sec'],
+                                        row=result.get('row'))
                 self.display.contents = result.get('contents')
             else:
                 self.display.failed = True
@@ -542,7 +563,7 @@ class LiveB3:
             p = self.model.predict_row(row)
             if not math.isfinite(p) or not 0 <= p <= 1:
                 raise ValueError('B3の予測が有限な確率ではありません')
-            self.display.prediction(p, int(row['mode_exchange']), row['t_sec'])
+            self.display.prediction(p, int(row['mode_exchange']), row['t_sec'], row=row)
             self.display.contents = contents_from_row(row)
             self.result_frame = int(row['frame_idx'])
         except Exception as exc:

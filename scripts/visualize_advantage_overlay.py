@@ -4611,7 +4611,7 @@ class RealtimeForecastTracker:
         return own_pending - canceled, gen - canceled
 
     def update(self, score1: int | None, score2: int | None,
-               tsumo1: int, tsumo2: int, rate: float = 70.0) -> float:
+               tsumo1: int | None, tsumo2: int | None, rate: float = 70.0) -> float:
         """1P視点の予告信号 [-100,100](正=2Pに多く降る=1P有利)。"""
         # 試合境界(スコア大幅減)で pending クリア
         if ((score1 is not None and self._s1 is not None and self._s1 - score1 >= 1000)
@@ -4628,12 +4628,15 @@ class RealtimeForecastTracker:
                 self.inc2, surplus = self._fire((score2 - self._s2) / rate, self.inc2)
                 self.inc1 += surplus
             self._s2 = score2
-        # 配送(ツモ増)→ 自分の pending から 30個/ターン 盤面へ(=pending減、圧力が引継ぐ)
-        if self._t1 is not None and tsumo1 > self._t1:
-            self.inc1 = max(0.0, self.inc1 - FORECAST_DROP_PER_TURN * (tsumo1 - self._t1))
-        if self._t2 is not None and tsumo2 > self._t2:
-            self.inc2 = max(0.0, self.inc2 - FORECAST_DROP_PER_TURN * (tsumo2 - self._t2))
-        self._t1, self._t2 = tsumo1, tsumo2
+        # ツモ数が欠測の側は配送を保留し、直近の確定値を次の観測に使う。
+        if tsumo1 is not None:
+            if self._t1 is not None and tsumo1 > self._t1:
+                self.inc1 = max(0.0, self.inc1 - FORECAST_DROP_PER_TURN * (tsumo1 - self._t1))
+            self._t1 = tsumo1
+        if tsumo2 is not None:
+            if self._t2 is not None and tsumo2 > self._t2:
+                self.inc2 = max(0.0, self.inc2 - FORECAST_DROP_PER_TURN * (tsumo2 - self._t2))
+            self._t2 = tsumo2
         return float(max(-100.0, min(100.0, (self.inc2 - self.inc1) * FORECAST_SCALE)))
 
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+import pytest
 
 from src.board import COLOR_BLUE, COLOR_RED, Board
 from src.board_state_machine import (
@@ -18,6 +20,35 @@ from src.state_detectors import (
     OjamaPhaseDetector,
     TsumoPhaseDetector,
 )
+
+
+@pytest.mark.parametrize(('enabled', 'timestamps', 'drops', 'prior_stable', 'change', 'settles'), [
+    (True, (0.0, 0.08, 0.16), (0, 1, 1), True, False, True),
+    (False, (0.0, 0.08, 0.16), (0, 1, 1), True, False, False),
+    (True, (0.0, 0.08, 0.16), (0, 0, 0), True, False, False),
+    (True, (0.0, 0.08, 0.29), (0, 1, 4), True, False, False),
+    (True, (0.0, 0.08, 0.16), (0, 1, 1), False, False, False),
+    (True, (0.0, 0.08, 0.16), (0, 1, 1), True, True, False),
+])
+def test_gravity_settle_after_capture_drop(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, timestamps: tuple[float, ...],
+    drops: tuple[int, ...], prior_stable: bool, change: bool, settles: bool,
+) -> None:
+    """3 回の着地盤面とコマ落ちが揃う時だけ、経過時間で確定する。"""
+    from src.gravity_settle_drop import ENV, capture_scope
+    from src.state_detectors import GravitySettleDetector
+
+    monkeypatch.setenv(ENV, str(int(enabled)))
+    detector = GravitySettleDetector()
+    board = _board_with_puyos([(12, 0, COLOR_RED)])
+    other = _board_with_puyos([(12, 0, COLOR_BLUE)]) if change else board
+    states = []
+    for index, (stamp, missing, observed) in enumerate(zip(timestamps, drops, (board, other, board), strict=True), 2):
+        ctx = StateContext(state=BoardState.GRAVITY_SETTLE, frame_idx=index)
+        signals = replace(_signal(stamp, observed), had_confirmed_in_match=prior_stable)
+        with capture_scope(missing):
+            states.append(detector.detect(ctx, signals))
+    assert states == [None, None, BoardState.STABLE if settles else None]
 
 
 # ============================

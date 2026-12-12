@@ -6,6 +6,7 @@ import pickle
 from types import SimpleNamespace
 
 from src.phase_j.live_bridge import PipelineView, RecognitionBridge, RecognitionNotice, build_live_generate, recognize
+from src.phase_j.live_preview_publication import PreviewPublication
 from src.phase_j.live_source import CapturedFrame
 
 
@@ -19,6 +20,34 @@ def test_notice_detaches_mutable_boards() -> None:
     first['board'][0][0] = 8
     assert notice.result()['board'][0][0] == 1
     assert notice.pipeline.tsumo_count('2P') == 2
+
+
+def test_preview_publication_ignores_short_changes_and_gray() -> None:
+    preview = PreviewPublication()
+    old = ((1, 2), (2, 3), (3, 4), (4, 5))
+    assert preview.observe(0, 0, old) == (None, None, None, None)
+    assert preview.observe(1, 0, old) == (None, None, None, None)
+    assert preview.observe(2, 0, old) == old
+    assert preview.observe(3, 0, ((1, 9), *old[1:])) == (None, *old[1:])
+    new = ((4, 2), *old[1:])
+    assert preview.observe(4, 0, new) == (None, *old[1:])
+    assert preview.observe(5, 0, new) == (None, *old[1:])
+    assert preview.observe(6, 0, old) == old
+    assert preview.observe(7, 0, new) == (None, *old[1:])
+    assert preview.observe(8, 0, new) == (None, *old[1:])
+    assert preview.observe(9, 0, new) == new
+
+
+def test_preview_publication_checks_again_after_gap_or_epoch_change() -> None:
+    preview = PreviewPublication()
+    old = ((1, 2), (2, 3), (3, 4), (4, 5))
+    for i in range(3):
+        result = preview.observe(i, 0, old)
+    assert result == old
+    assert preview.observe(4, 0, old) == (None, None, None, None)
+    assert preview.observe(5, 1, old) == (None, None, None, None)
+    assert preview.observe(6, 1, old) == (None, None, None, None)
+    assert preview.observe(7, 1, old) == old
 
 
 def test_fifo_preserves_all_notifications() -> None:

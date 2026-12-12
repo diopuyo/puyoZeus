@@ -296,12 +296,8 @@ def _drain_by_tsumo_delta(
     t_sec: float,
 ) -> None:
     """tsumo_count の増分 delta 回 on_tsumo_settled を呼ぶ (collect_indicators_v2 と同一)。"""
-    curr_tsumo = pipeline.tsumo_count(pipeline_key)
-    delta = curr_tsumo - side_tsumo.prev_tsumo
-    if delta > 0:
-        for _ in range(delta):
-            tracker.on_tsumo_settled(ojama_key, t_sec)
-    side_tsumo.prev_tsumo = curr_tsumo
+    from scripts.collect_indicators_v2 import _drain_by_tsumo_delta as drain
+    drain(tracker, pipeline, side_tsumo, ojama_key, pipeline_key, t_sec)
 
 
 # ============================

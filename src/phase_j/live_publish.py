@@ -90,6 +90,18 @@ def result_snapshot(initial: OverlaySnapshot, row: dict[str, Any], now: float,
     if row.get('_terminal_display_held'):
         fill_terminal(payload, row, now)
         return OverlaySnapshot.from_mapping(payload)
+    if row.get('side_observations') and (not calibration or calibration['phase'] == 'ready'
+            or (calibration['phase'] in ('calibrating', 'verifying', 'no_puyo_screen')
+                and row['captured_at'] > calibration.get('at', float('inf')))):
+        from .live_partial_score import message, public_sides
+        payload['timing']['calculation_age_ms'] = None
+        payload['display'].update(visibility='visible', status='hold', match_phase='playing',
+                                  side_observations=public_sides(row['side_observations']),
+                                  message=message(row['side_observations']), update_reason='hold_started',
+                                  primary_hold_reason='recognition_unreliable', all_hold_reasons=['recognition_unreliable'],
+                                  hold_started_ms=int(row['t_sec']*MILLISECONDS),
+                                  hold_elapsed_ms=int((now-(hold_started or now))*MILLISECONDS))
+        return OverlaySnapshot.from_mapping(payload)
     if row.get('evaluation_error'):
         evaluation_hold(payload, row, now, hold_started)
         return OverlaySnapshot.from_mapping(payload)
@@ -176,8 +188,19 @@ def input_hold(payload: dict[str, Any], row: dict[str, Any], now: float,
     """未確認入力では架空の勝率を作らず、HOLDの文字だけを表示する。"""
     state = row.get('input_calibration', dict(phase='verifying', progress=0))
     phase, progress = state['phase'], state['progress']
-    message = {'frozen': '映像が止まっています（ゲーム機・キャプチャの画面を確認してください）', 'obs_stopped': 'OBS の仮想カメラを開始してください', 'overlay_feedback': '表示の映り込み：仮想カメラの出力をソースにしてください', 'verifying': '入力確認中', 'no_puyo_screen': '試合待ち',
-               'calibrating': f'色を較正中 {progress}%'}[phase]
+    messages = {
+        'frozen': '映像が止まっています（ゲーム機・キャプチャの画面を確認してください）',
+        'obs_stopped': 'OBS の仮想カメラを開始してください',
+        'overlay_feedback': '表示の映り込み：仮想カメラの出力をソースにしてください',
+        'verifying': '入力確認中',
+        'no_puyo_screen': '試合待ち',
+        'calibrating': f'色を較正中 {progress}%',
+        'score_unconfirmed_after_hold': '入力確認中',
+    }
+    message = messages.get(phase, messages['verifying'])
+    # 公開スキーマに無い保留理由は、既存の入力確認状態で送る。
+    if phase == 'score_unconfirmed_after_hold' or phase not in messages:
+        phase, progress = 'verifying', 0
     payload['display'].update(visibility='visible', status='hold', input_status=phase,
         calibration_progress=progress, message=message, update_reason='hold_started',
         primary_hold_reason='recognition_unreliable', all_hold_reasons=['recognition_unreliable'],
@@ -366,6 +389,13 @@ class LivePublisher:
     def offer(self, row: dict[str, Any]) -> None:
         from .live_stage_timing import locked
         with locked('offer_lock_wait', self.lock):
+            cutoff = getattr(self, '_partial_cutoff', None)
+            if cutoff is not None and row['captured_at'] < cutoff:
+                return
+            if row.get('side_observations'):
+                if row['captured_at'] <= self.server.invalidated_at:
+                    return
+                self._partial_cutoff = row['captured_at']
             if self.public_matches is not None:
                 row = self.public_matches.decorate(row)
             if self.terminal is not None:
@@ -412,6 +442,11 @@ class LivePublisher:
                 if self.terminal is not None:
                     self.terminal.input_changed(now)
                     self._sync_terminal_delivery()
+                if now.get('state_kept') and not self._match_decided():
+                    # 試合中の状態を保つ短い保留 (旗 PUYO_LIVE_SOFT_HOLD_KEEP_DISPLAY、DeviceSession が印を付ける)。
+                    # 表示は直前の勝率のまま (入力の状態も最新の行も変えない)。記録だけ残す。
+                    self.input_events.append(dict(now))
+                    return
                 if self.completion_driven and self.input_calibration:
                     keys = ('phase', 'progress', 'epoch', 'score_roi_alignment')
                     if self.terminal is not None:
@@ -436,6 +471,18 @@ class LivePublisher:
             if self.public_matches is not None:
                 self.latest = self.public_matches.decorate(self.latest)
             self.ready.set()
+
+    def _match_decided(self) -> bool:
+        """この試合の決着 (片側の死亡の確定) をもう受け取ったか。受け取った後の保留は、印があっても従来どおり扱う。
+
+        DeviceSession の印 (state_kept) は、失敗の種類によらず試合中に状態を保つ保留に付く (12/12 PC1)。
+        決着の後 (盤の崩落・やった!・ばたんきゅー) に印を使うと、決着の表示の期限の後に古い勝率が残り
+        「判定中」になる (段 2g)。決着の表示の保持 (terminal) が ON なら、その試合の確定の行を見る。
+        OFF なら最新の行が確定かを見る。
+        """
+        if self.terminal is not None and self.terminal.row is not None:
+            return True
+        return (self.latest or {}).get('source') == 'confirmed_death'
 
     from .live_stage_timing import publication as _time_publication
 

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
+from itertools import chain
 from typing import Mapping, Sequence
 
 import numpy as np
 from src import b3_trial_config as production_config
+from src.b3_counter_x2d import FC_STEMS, RETD_STEMS
 
 SCHEMA_VERSION = "b3_rows_v1"
 SIDES: tuple[str, str] = ("p1", "p2")
@@ -430,6 +432,14 @@ def net_ledger_specs() -> list[ColumnSpec]:
     return _net_ledger_cols()
 
 
+def counter_x2d_specs() -> list[ColumnSpec]:
+    """配信で追加する X2D の側別列。符号つきの値も相手側の列と入れ替える。"""
+    descriptions = ('予測完走までの残りの送り量', '予測完走時に受ける正味の量',
+                    '予測完走時に残る予告', '見えている組で返せる量', '返した後に受ける量')
+    return [spec for stem, desc in zip(FC_STEMS + RETD_STEMS, descriptions)
+            for spec in _side(stem, 'f8', '個', 'none', '', '', 'counter_x2d', desc)]
+
+
 def build_column_specs(enable_inflight: bool | None = None, enable_net_ledger: bool | None = None) -> list[ColumnSpec]:
     """全列を決定的な順で返す (名前重複は禁止)。
 
@@ -460,6 +470,7 @@ def build_column_specs(enable_inflight: bool | None = None, enable_net_ledger: b
 
 
 COLUMN_SPECS: list[ColumnSpec] = build_column_specs()
+COUNTER_X2D_SPECS = tuple(counter_x2d_specs())
 SPEC_BY_NAME: dict[str, ColumnSpec] = {c.name: c for c in COLUMN_SPECS}
 COLUMN_NAMES: list[str] = [c.name for c in COLUMN_SPECS]
 # B3 第1版: 全動画推定の下位10%時間表に依存する列は保存だけ行う（追記D）。
@@ -487,7 +498,7 @@ def swap_sides(row: Mapping[str, object], specs: Sequence[ColumnSpec] | None = N
     specs は別構成 (例: 案A の列を含む仕様) で検査するときだけ渡す。省略時は読込時の COLUMN_SPECS。
     """
     out = dict(row)
-    for c in (COLUMN_SPECS if specs is None else specs):
+    for c in (chain(COLUMN_SPECS, COUNTER_X2D_SPECS) if specs is None else specs):
         if c.name not in row:
             continue
         v = row[c.name]

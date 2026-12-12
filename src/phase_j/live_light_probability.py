@@ -93,9 +93,15 @@ def selected_values(owner: Any, extra: dict | None, t: float, row: dict | None =
 
 
 def prepared_rows(owner: Any, row: dict, choices: list[dict]) -> list[dict | None]:
-    """同じ固定文脈の候補行だけ再利用し、EX・XCと重みは保持しない。"""
+    """同じ固定文脈の候補行だけ再利用し、EX・XCと重みは保持しない。
+
+    候補の行は、基準の行 (row = 子 process の AsyncB3 が作った行) と同じ列の組で作る (12/12 PC1)。
+    この本体の process の列の仕様は起動の設定より前に固まっていて、勝率のモデルが使う inflight・正味の予告の
+    列が無い。合わせないと候補の推論が全部 KeyError: 'sl_inflight_p1' で落ちて勝率が消える。
+    """
     if CONTEXT not in row:
         return [None] * len(choices)
+    from src.b3_features import same_layout_as
     encoded = row[CONTEXT]
     previous, cached = getattr(owner, '_light_row_cache', (None, {}))
     if previous != encoded:
@@ -106,7 +112,8 @@ def prepared_rows(owner: Any, row: dict, choices: list[dict]) -> list[dict | Non
         if key not in cached:
             if context is None:
                 context = pickle.loads(zlib.decompress(base64.b85decode(encoded)))
-            cached[key] = candidate_row(context, choice)
+            with same_layout_as(row):
+                cached[key] = candidate_row(context, choice)
     # その行で選んだ候補だけを残す。前の文脈・終了済みの状態を引き継がない。
     owner._light_row_cache = (encoded, {key: cached[key] for key in keys})
     return [None if cached[key] is None else dict(cached[key]) for key in keys]
@@ -129,6 +136,8 @@ def weighted_infer(owner: Any, row: dict, values: dict) -> float:
     if not results:
         # 後の式で全候補が否定された行に、過去の候補EXを組み合わせない。
         missing = {name: math.nan for name in owner.ex_columns}
+        from src.b3_counter_x2d import RETD_COLUMNS
+        missing.update((name, values[name]) for name in RETD_COLUMNS if name in values)
         owner.light_audit = dict(reason='candidate_row_mismatch', candidates=[])
         return owner.infer_single(row, missing)
     mass = sum(item['weight'] for item in results)

@@ -110,7 +110,13 @@ def feed(session: Any, image: np.ndarray | None, stamp: float,
         return
     pipe = session.pipe
     detector = pipe._match_end_detector
+    if getattr(session, '_pair_log_path', None) or getattr(session, 'training_saver', None) is not None:
+        from .live_pair_order import attach_live
+        attach_live(session)
     locked = detector.update(image, stamp)
+    observation = getattr(session, 'result_observation', None)
+    if observation is not None:
+        observation.update(image, stamp, detector)
     if locked:
         pipe._update_post_match_lockdown_latch(image, stamp, True, False, None, None, False)
         pipe._last_match_end_locked = True
@@ -121,4 +127,4 @@ def feed(session: Any, image: np.ndarray | None, stamp: float,
         from .live_source import RECOGNITION_HZ
         sink.append(dict(frame=round(stamp*RECOGNITION_HZ), t_sec=stamp,
                          captured_at=captured_at, recognized_at=perf_counter(),
-                         ready=False, held=True, **recognition_diagnostics(pipe)))
+                         ready=False, held=True, **recognition_diagnostics(session)))

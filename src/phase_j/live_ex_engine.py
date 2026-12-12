@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from ._live_ex_frozen.src.dl1k_engine import ExEngine
 from .live_ex_compute import compute
+from .live_ex_origin import ScopedExEngine, enabled as scoped_origin_enabled
 from ._live_ex_frozen.src.dl1k_extractor import extra_from
 from ._live_ex_frozen.src.dl1k_columns import COLUMNS, MASK_NOT_APPLICABLE, blank
 from ._live_ex_frozen.src.dl1k_regen_state import EventMonitor
@@ -29,13 +30,18 @@ class LiveExEngine:
                  epoch: int = 0, ledger_hook: Any = None, tape_next: bool = False,
                  stable_key: bool = False, xc_same_time: bool = False) -> None:
         from .live_ex_stable_key import StableKeyExEngine
-        engine_type = StableKeyExEngine if stable_key else ExEngine
+        engine_type = ScopedExEngine if scoped_origin_enabled() else ExEngine
+        if stable_key:
+            engine_type = StableKeyExEngine
         self.engine = engine_type(policy, native, seed_lookup, epoch, ledger_hook)
         if tape_next:   # 観測前に差し替える (状態は空)。OFF では凍結の Knowledge のまま
             self.engine.knowledge = TapeNextKnowledge(self.engine.knowledge.lookup)
         self.monitor = EventMonitor()
         self.xc_track = xc_same_time and not stable_key
         self.observations = 0
+        from . import live_retr_position_fallback
+        if live_retr_position_fallback.enabled():
+            live_retr_position_fallback.install()
         from .live_retr_use_cols import enabled as use_cols_enabled
         if use_cols_enabled():   # 返しの使う時点の列の材料を記録する (値は変えない)。OFF では差し込まない
             from .live_retr_use_hook import install
@@ -56,7 +62,12 @@ class LiveExEngine:
             if not hasattr(self, '_light_consumption'):
                 self._light_consumption = LightConsumptionTracker()
             packet = self._light_consumption.observe(packet)
-        self.engine.step(packet['t'], packet['game'], packet['raw'])
+        raw = packet['raw']
+        self.engine.absolute_tsumo_counts = (tuple(s['absolute_tsumo_count'] for s in raw)
+            if all('absolute_tsumo_count' in s for s in raw) else None)
+        if packet.get('retr_position_dropped'):
+            self.engine._retr_position_drop_game = packet['game']
+        self.engine.step(packet['t'], packet['game'], raw)
         if getattr(self, 'xc_track', False):
             from ._live_ex_frozen.src.dl1k_engine import retr_enabled
             from ._live_ex_frozen.src.dl1k_retr import fire_tracker

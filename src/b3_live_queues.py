@@ -59,7 +59,7 @@ class LiveQueues:
         self.index += 1
 
     def update(self, pipe: Any, result: Any, image: Any, frame: int, t: float,
-               counts: tuple[int, int]) -> tuple[QueueObservation, ...]:
+               counts: tuple[int | None, int | None]) -> tuple[QueueObservation, ...]:
         self.rows.clear()
         window_frame = self.move_window_frame(pipe, frame)
         evidence = lean._compute_newmatch_evidence(result) if self.enabled('boundary_newmatch_evidence') else None
@@ -75,12 +75,16 @@ class LiveQueues:
         return tuple(self.rows)
 
     def _side(self, pipe: Any, state: Any, side: Any, image: Any,
-              frame: int, t: float, count: int, window_frame: int | None = None) -> None:
+              frame: int, t: float, count: int | None, window_frame: int | None = None) -> None:
         raw_stable = lean._update_raw_pixel_stable(state, image, side.side, t,
                                                   self.enabled('stable_persistence_gate'))
         flags = {f'enable_{name}': self.enabled(name) for name in (
             'chain_estimate_recording', 'move_segmented_recording', 'physics_persistence_filter',
             'record_time_observation_fix', 'record_time_observation_fix_raw')}
+        from src.tsumo_count_next import placement
+        event = placement(pipe, side.side)
+        if event is not None:
+            flags['placement_total'] = event[0]
         if window_frame is not None:
             # 刻みモードのときだけ渡す。OFF の呼び出しは引数まで従来と同じ。
             flags['move_window_frame_idx'] = window_frame

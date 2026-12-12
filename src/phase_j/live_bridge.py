@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, replace
 import hashlib
 import inspect
+import os
 import pickle
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -57,13 +59,16 @@ def finish_recording(local: dict[str, Any]) -> None:
 class PipelineView:
     """可変pipelineを共有せず、当該観測時点の値だけを評価へ渡す。"""
 
-    counts: tuple[int, int]
+    counts: tuple[int | None, int | None]
     formula_totals: tuple[float | None, float | None]
     displayed_scores: tuple[float | None, float | None]
     formula_visible: tuple[bool, bool]
+    zero_pair: bool = False
+    evaluation_counts: tuple[int | None, int | None] | None = None
 
-    def tsumo_count(self, side: str) -> int:
-        return self.counts[('1P', '2P').index(side)]
+    def tsumo_count(self, side: str) -> int | None:
+        counts = self.evaluation_counts if self.evaluation_counts is not None else self.counts
+        return counts[('1P', '2P').index(side)]
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,11 @@ class RecognitionNotice:
     pipeline: PipelineView
     dropped_before: int
     b3: tuple | None = None
+    side_observations: tuple[dict, ...] = ()
+
+    def ready_for_publication(self, pipe: Any) -> bool:
+        """同じコマで確認した片側のOCRは、両盤用の較正待ちから独立して公開する。"""
+        return bool(self.side_observations) or getattr(pipe, 'publishing_ready', True)
 
     def result(self) -> Any:
         # 自プロセスが生成したbytesだけを読む。外部pickle入力は受け付けない。
@@ -89,17 +99,26 @@ class RecognitionNotice:
         return evaluation_result(self.result())
 
 
-def recognize(pipe: Any, frame: CapturedFrame) -> RecognitionNotice:
-    """OCRの実読と段累積も認識所有スレッド内で同時点に確定する。"""
-    from src.exchange_event_m0 import formula_totals_from_pipeline
-    from src.exchange_event_overlay import formula_visible_from_pipeline
-    from .live_score_share import displayed_scores
+def _serialize_result(pipe: Any, result: Any, frame: CapturedFrame) -> bytes:
+    if os.environ.get('PUYO_LIVE_NEXT_CONFIRM') == '1' and getattr(pipe, 'publishing_ready', True):
+        from .live_preview_publication import PreviewPublication
+
+        preview = getattr(pipe, '_live_preview_publication', None)
+        if preview is None:
+            preview = pipe._live_preview_publication = PreviewPublication()
+        result = preview.result(frame.index, getattr(pipe, 'epoch', None), result)
+    return pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def _read_recognition(pipe: Any, frame: CapturedFrame) -> Any:
+    from src.gravity_settle_drop import capture_scope
+    from src.row1_publication import evaluation_result, publication_result
+    from .live_score_share import prepare
     from .live_snapshot import enrich_recognition, prepare_recognition
+
     prepare_recognition(pipe)
     timing.identify(frame, getattr(pipe, 'epoch', None))
-    from .live_score_share import prepare
     prepare(getattr(pipe, 'pipe', pipe))
-    import os
     if os.environ.get('PUYO_B3_WARNING_PREFETCH') == '1':
         # 試作 (既定OFF): 予告アイコン読取を盤面認識と重ねる。判定の関数・画素は同期読取と同じ。
         from .live_b3 import prefetch_warning
@@ -107,27 +126,56 @@ def recognize(pipe: Any, frame: CapturedFrame) -> RecognitionNotice:
     if os.environ.get('PUYO_FORMULA_MISSING_RETRY','0')=='1':
         from src.formula_missing_retry import bind
         bind(pipe,frame.image,frame.media_sec)
-    result = timing.measure('board_recognition', pipe.update, frame.index, frame.media_sec, frame.image)
+    color_scope: AbstractContextManager[None] = nullcontext()
+    if os.environ.get('PUYO_BOARD_PERSIST_ADOPT') == '1':
+        from src.board_persist_visible import share_color_areas
+        color_scope = share_color_areas(frame.image)
+    with color_scope, capture_scope(getattr(frame, 'dropped_before', 0)):
+        result = timing.measure('board_recognition', pipe.update, frame.index, frame.media_sec, frame.image)
     if os.environ.get('PUYO_BOARD_GHOST_GUARD','0')=='1' or os.environ.get('PUYO_BOARD_FALL_GUARD','0')=='1':
         from src.board_visible_guard import enrich
         result = enrich(pipe,frame.image,result)
-    from src.row1_publication import evaluation_result, publication_result
-    result = publication_result(timing.measure('recognition_enrich', enrich_recognition,
+    return publication_result(timing.measure('recognition_enrich', enrich_recognition,
         pipe, frame.image, evaluation_result(result), frame.media_sec), result)
-    view = PipelineView(tuple(pipe.tsumo_count(side) for side in ('1P', '2P')),
+
+
+def recognize(pipe: Any, frame: CapturedFrame) -> RecognitionNotice:
+    """OCRの実読と段累積も認識所有スレッド内で同時点に確定する。"""
+    if not all(getattr(frame, 'visible_sides', (True, True))):
+        from .live_partial_score import partial_notice
+        return partial_notice(pipe, frame)
+    from src.exchange_event_m0 import formula_totals_from_pipeline
+    from src.exchange_event_overlay import formula_visible_from_pipeline
+    from .live_score_share import displayed_scores
+
+    result = _read_recognition(pipe, frame)
+    carry = getattr(pipe, '_chain_regen', None)
+    notice_result = carry.publish(result, frame) if carry is not None and pipe.publishing_ready else result
+    observation = getattr(pipe, 'result_observation', None)
+    if observation is not None:
+        notice_result = observation.published(notice_result)
+    zero_pair = False
+    if os.environ.get('PUYO_LIVE_BOUNDARY_ZERO_GLYPHS') == '1':
+        from .live_zero_pair import visible_zero_pair
+        zero_pair = visible_zero_pair(frame.image)
+    counts = pipe.tsumo_count('1P'), pipe.tsumo_count('2P')
+    view = PipelineView(counts,
                         formula_totals_from_pipeline(pipe),
                         displayed_scores(pipe, frame),
-                        formula_visible_from_pipeline(pipe))
+                        formula_visible_from_pipeline(pipe), zero_pair)
     select_prefire = os.environ.get('PUYO_PREFIRE_STAGE_SELECT', '0') == '1'
-    frozen = None if select_prefire else pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
-    import os
+    frozen = None if select_prefire else _serialize_result(pipe, notice_result, frame)
     b3 = None
     if os.environ.get('PUYO_B3_JUDGMENT') == '1':
         from .live_b3 import capture
-        b3 = timing.measure('b3_capture_total', capture, pipe, result, frame, view.counts)
+        b3 = timing.measure('b3_capture_total', capture, pipe, notice_result, frame, view.counts)
     if select_prefire:
         from src.record_prefire_selection import publication
-        frozen = pickle.dumps(publication(pipe, result, frame.media_sec), protocol=pickle.HIGHEST_PROTOCOL)
+        frozen = _serialize_result(pipe, publication(pipe, notice_result, frame.media_sec), frame)
+    public_counter = getattr(pipe, 'live_placed_tsumo_counts', None)
+    public_counts = public_counter(result) if public_counter is not None else None
+    if public_counts is not None:
+        view = replace(view, counts=public_counts, evaluation_counts=counts)
     return RecognitionNotice(frame.index, frame.media_sec, frame.captured_at,
                              time.perf_counter(), frozen, view, frame.dropped_before, b3)
 
@@ -171,8 +219,10 @@ class RecognitionBridge:
         self.recovery_boundary = RecoveryBoundary()
         import os
         from .live_match_number import PublicMatchNumber
-        self.public_matches = (PublicMatchNumber()
-            if os.environ.get('PUYO_LIVE_PUBLIC_MATCH_NUMBER') == '1' else None)
+        require_zero = os.environ.get('PUYO_LIVE_BOUNDARY_ZERO_PAIR') == '1'
+        visual = os.environ.get('PUYO_LIVE_BOUNDARY_ZERO_GLYPHS') == '1'
+        self.public_matches = (PublicMatchNumber(require_zero, visual)
+            if require_zero or visual or os.environ.get('PUYO_LIVE_PUBLIC_MATCH_NUMBER') == '1' else None)
         if os.environ.get('PUYO_OBS_PREPARE_EXACT') == '1':
             from .live_obs_prepare import prepare_imports
             prepare_imports('evaluation')
@@ -189,10 +239,11 @@ class RecognitionBridge:
         self.terminal_boundary = (game, 'scored' if scored else
                                   'input_recovery' if recovery else 'unknown')
 
-    def record_public_boundary(self, game: int, forced: bool, scored: bool) -> None:
+    def record_public_boundary(self, game: int, forced: bool, scored: bool,
+                               scores: tuple[int | None, int | None] | None = None) -> None:
         """内部境界の処理後に公開番号だけ記録し、評価行の既存メタデータも維持する。"""
         self.public_matches.boundary(game, forced, scored,
-            getattr(self, 'input_boundary_recovery', False))
+            getattr(self, 'input_boundary_recovery', False), scores)
 
     @timing.timed('memory_sample')
     def memory_sample(self, local: dict[str, Any], t_sec: float) -> None:
@@ -324,6 +375,9 @@ class RecognitionBridge:
 
     def timed_notice(self, notice: RecognitionNotice) -> Iterator[RecognitionNotice]:
         """CPU時間と壁時計の差はGIL/OS待ちの上限であり、GILだけとは断定しない。"""
+        if getattr(notice,'side_observations',()):
+            self.on_partial_score(notice)
+            return
         self.current_notice = notice
         timing.begin('evaluation', notice.captured_at, notice.frame, notice.t_sec)
         started, cpu = time.perf_counter(), time.thread_time()
@@ -440,14 +494,20 @@ def adapt_loop(loop: ast.For,
     reset = next(i for i, node in enumerate(body) if ast.unparse(node).startswith('if _formal_boundary:'))
     import os
     terminal_recovery = os.environ.get('PUYO_TERMINAL_HOLD_INPUT_RECOVERY') == '1'
-    before, after = forced_boundary_statements(isolate_forced_boundary or coalesce_recovery, terminal_recovery)
+    require_zero = public_match_number and os.environ.get('PUYO_LIVE_BOUNDARY_ZERO_PAIR') == '1'
+    before, after = forced_boundary_statements(
+        isolate_forced_boundary or coalesce_recovery or require_zero, terminal_recovery)
     if public_match_number:
-        if not (isolate_forced_boundary or coalesce_recovery or terminal_recovery):
+        if os.environ.get('PUYO_LIVE_BOUNDARY_ZERO_GLYPHS') == '1':
+            after += ast.parse('_live_bridge.public_matches.observe_zero(t, packet.pipeline.zero_pair, '
+                               '(r.p1.score, r.p2.score))').body
+        if not (isolate_forced_boundary or coalesce_recovery or terminal_recovery or require_zero):
             before = ast.parse('_scored_boundary = _formal_boundary\n'
                 '_forced_boundary = _live_bridge.consume_input_boundary()\n'
                 '_formal_boundary = _forced_boundary or _scored_boundary').body
+        score_args = ', (r.p1.score, r.p2.score)' if require_zero else ''
         after += ast.parse('if _formal_boundary:\n'
-            '    _live_bridge.record_public_boundary(game_idx, _forced_boundary, _scored_boundary)').body
+            f'    _live_bridge.record_public_boundary(game_idx, _forced_boundary, _scored_boundary{score_args})').body
     if coalesce_recovery:
         coalesce_boundary_block(body[reset])
     body[reset + 1:reset + 1] = after  # 既存の境界処理 (if _formal_boundary:) の直後

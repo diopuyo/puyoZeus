@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from typing import Callable
 
 import numpy as np
 
@@ -13,8 +14,9 @@ SEARCH_INTERVAL_SEC = 0.5
 
 
 class EntryScoreAlignment:
-    def __init__(self, ocr: ScoreOcr) -> None:
+    def __init__(self, ocr: ScoreOcr, clock: Callable[[], float] | None = None) -> None:
         self.ocr = ocr
+        self.clock = clock
         self.candidates = {side: [(x + dx, y + dy) for dx, dy in GRID]
                            for side, (x, y) in ocr._region_offsets.items()}
         self.samples: dict[Side, deque[np.ndarray]] = {
@@ -25,9 +27,10 @@ class EntryScoreAlignment:
 
     def read(self, image: np.ndarray, side: Side) -> int | None:
         if side not in self.offsets:
-            if time.monotonic() < self.next_search:
+            clock = self.clock or time.monotonic
+            if clock() < self.next_search:
                 return None
-            self.next_search = time.monotonic() + SEARCH_INTERVAL_SEC
+            self.next_search = clock() + SEARCH_INTERVAL_SEC
             self._observe(image, side)
         if side not in self.offsets:
             return None

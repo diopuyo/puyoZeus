@@ -303,6 +303,14 @@ class ChainIdResolver:
         for side in list(self._in_flight):
             self._close_side(side, finalized_score=None, reason=CloseReason.STREAM_END)
 
+    def close_at_verified_end(self, side: str, t_sec: float) -> None:
+        """確かめた終了の後では、新しい連鎖に前の段数や得点を持ち越さない。"""
+        state = self._in_flight.get(side)
+        if state is not None:
+            state.last_t_sec = max(state.last_t_sec, t_sec)
+            self._close_side(side, finalized_score=None, reason=CloseReason.SUPERSEDED)
+        self._finalized_tail.pop(side, None)
+
     # ------------------------------
     # 種別ごとの遷移
     # ------------------------------

@@ -63,8 +63,11 @@ class RawHistory:
     def clear(self) -> None:
         self.frames.clear()
 
+    def recent_before(self, t_formula: float) -> list[tuple[float, np.ndarray | None]]:
+        return [(t, b) for t, b in self.frames if t < t_formula - 1e-9][-BACK:]
+
     def find(self, t_formula: float, product1: int, scorer: Callable[[np.ndarray], list[int]]) -> Optional[FireBoard]:
-        cands = [(t, b) for t, b in self.frames if t < t_formula - 1e-9][-BACK:]
+        cands = self.recent_before(t_formula)
         for k, (_, board) in enumerate(reversed(cands), 1):
             if board is None:
                 continue
@@ -262,7 +265,7 @@ class ChainForecast:
         if self.boundary is not None:
             self.boundary.observe(t, dict(side or {}, formula=formula, raw_cnn_board=raw_board))
         if self.split and side:
-            tc = side.get('tsumo_count')
+            tc = side.get('placement_total', side.get('tsumo_count'))
             if tc is not None:
                 if self.tsumo is not None and int(tc) > self.tsumo and (self.last_valid is None or t-self.last_valid >= PLACE_GAP_SEC):
                     self.placed_t = float(t)   # 式が出ている間 (最後の有効な式から PLACE_GAP_SEC 未満) の増えは連鎖の途中の読みの揺れ

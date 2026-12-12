@@ -38,6 +38,7 @@ from typing import Any
 
 import numpy as np
 
+from src.b3_counter_x2d import RETD_COLUMNS, RETD_STEMS, visible_return
 from src.phase_j._live_ex_frozen.src.exchange_count_ledger import FORMULA_SCORE_DELAY_SEC, STEP_SEC
 from src.phase_j._live_ex_frozen.src.indicators_v2 import SEC_PER_HAND
 from src.phase_j._live_ex_frozen.src.prefire_context_v410 import duration
@@ -158,18 +159,20 @@ def second_enabled() -> bool:
     return os.environ.get(SECOND_ENV, '0') == '1'
 
 
-def blank() -> dict:
+def blank(counter_x2d: bool = False) -> dict:
     out = {c: math.nan for c in COLUMNS}
     if second_enabled():
         out.update({c: math.nan for c in SECOND_COLUMNS})
     if visible_enabled():
         out.update({c: math.nan for c in VISIBLE_COLUMNS})
+    if counter_x2d:
+        out.update({c: math.nan for c in RETD_COLUMNS})
     return out
 
 
 def swap(extra: dict) -> dict:
     out = dict(extra)
-    for s in STEMS+SECOND_STEMS+VISIBLE_STEMS:
+    for s in STEMS+SECOND_STEMS+VISIBLE_STEMS+RETD_STEMS:
         if f'{s}_p1' in extra:
             out[f'{s}_p1'], out[f'{s}_p2'] = extra[f'{s}_p2'], extra[f'{s}_p1']
     return out
@@ -497,6 +500,16 @@ def seed_pairs(engine: Any, side: int, busy: bool, matcher: Any = None) -> tuple
     seed = game_seed(engine)
     if seed is None:
         return None, 'no_seed'
+    counts = getattr(engine, 'absolute_tsumo_counts', None)
+    if counts is not None:
+        count = counts[side]
+        if count is None:
+            return None, 'pos_unknown'
+        first = count + int(busy)
+        pairs = lookup.table.predict_absolute(seed, first, DEPTH)
+        if len(pairs) != DEPTH:
+            return None, 'pos_outside_table'
+        return [tuple(map(int, pair)) for pair in pairs], 'ok'
     from .dl1k_retr_history import recover
     recovered = recover(engine, side, busy, seed, DEPTH)
     if recovered is not None:
@@ -529,10 +542,11 @@ def seed_pairs(engine: Any, side: int, busy: bool, matcher: Any = None) -> tuple
 class _RetrRun:
     """1回の計算の局所変数。試合をまたぐ状態は従来どおりengineだけが持つ。"""
 
-    def __init__(self, engine: Any, value: dict) -> None:
+    def __init__(self, engine: Any, value: dict, counter_x2d: bool = False) -> None:
         from src.phase_j._live_ex_frozen.src import dl1k_retr_fix as fix
         self.fix, self.engine, self.value = fix, engine, value
-        self.extra, self.why = blank(), ['', '']
+        self.counter_x2d = counter_x2d
+        self.extra, self.why = blank(counter_x2d=self.counter_x2d), ['', '']
         if not hasattr(engine, 'retr_ama'):
             engine.retr_ama, engine.retr_pre, engine.retr_seed = Ama(engine.native), {}, {}
         self.now, self.game = engine.state.t, engine.state.game_idx
@@ -633,6 +647,8 @@ class _RetrRun:
                 for stem, val in zip(STEMS, pre[1]):
                     self.extra[f'{stem}_{NAMES[s]}'] = val
                 self.why[s] = 'carry'
+                if self.counter_x2d:
+                    self.store_retd(s, pre[1][0], pre[1][1])
                 if self.vis_on:
                     for stem, val in zip(VISIBLE_STEMS, engine.retr_visible_pre.get(s, (math.nan,)*len(VISIBLE_STEMS))):
                         self.extra[f'{stem}_{NAMES[s]}'] = val
@@ -681,6 +697,8 @@ class _RetrRun:
         vals = (float(capacity), float(remainder), float(h), lethal)
         for stem, val in zip(STEMS, vals):
             self.extra[f'{stem}_{NAMES[s]}'] = val
+        if self.counter_x2d:
+            self.store_retd(s, vals[0], vals[1], h, cummax)
         if self.vis_on:
             visible = visible_values(float(capacity), incoming, h, self.resolving[s], board, cummax, self.rate)
             for stem, val in zip(VISIBLE_STEMS, visible):
@@ -691,6 +709,13 @@ class _RetrRun:
             self.second(s, dict(kind='busy') if self.resolving[s] else ret, float(remainder))
         if not self.resolving[s]:
             self.engine.retr_pre[s] = (self.game, vals)
+
+    def store_retd(self, s: int, capacity: float, remainder: float, hands: int = 0,
+                   cummax: list[int] | None = None) -> None:
+        """retR が取得済みのプロフィールを共有する。"""
+        values = visible_return(self.why[s], capacity, remainder, hands, cummax, self.rate)
+        for stem, value in zip(RETD_STEMS, values):
+            self.extra[f'{stem}_{NAMES[s]}'] = value
 
     def side(self, s: int) -> None:
         """受け側1つを計算する。旗OFFは旧分岐順、ONは既発火分を別会計にする。"""
@@ -727,9 +752,9 @@ class _RetrRun:
             self.store(s, board, incoming, h, capacity, ret, cummax)
 
 
-def compute_retr(engine: Any, value: dict) -> tuple[dict, list[str]]:
+def compute_retr(engine: Any, value: dict, counter_x2d: bool = False) -> tuple[dict, list[str]]:
     """射影の直後・死亡証明の前の状態から、返しの列と側ごとの理由を返す。"""
-    run = _RetrRun(engine, value)
+    run = _RetrRun(engine, value, counter_x2d=counter_x2d)
     from .dl1k_retr_tsumo import enabled
     if enabled():
         engine.retr_sync_diag = {}

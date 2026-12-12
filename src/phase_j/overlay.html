@@ -203,6 +203,7 @@ function showIdleCard(message,idle) {
 /** @param {object} data @returns {boolean} */
 function idleSnapshot(data) {
   const d=data.display||{};
+  if(d.side_observations) return false;
   if(d.input_status && !['no_puyo_screen','ready'].includes(d.input_status)) return false;
   return d.input_status==='no_puyo_screen'||d.match_phase==='between_matches'||
     (!d.match_phase&&d.status==='waiting'&&data.evaluations?.practical?.availability!=='available');
@@ -244,6 +245,11 @@ function renderSnapshot(data) {
   if(renderIdleSnapshot(data)) return;
   syncMatch(data);
   renderScoreRoiStatus(display);
+  if(display.side_observations && display.status==='hold' && data.integrity?.status!=='fault') {
+    unavailable(display.message);
+    showIdleCard(display.message,false);
+    return;
+  }
   const phase=display.input_status;
   if(phase&&phase!=='ready') {
     if(!overlayOptions.idle_display) clearFullHistory();

@@ -7,7 +7,8 @@ import pandas as pd
 import pytest
 
 from src import production_config
-from src.prob_temperature import ENV_ENABLED, apply_temperature, load_temperature
+from src.prob_temperature import (ENV_ENABLED, TRANSFORM_PATH, TRANSFORM_V2_PATH,
+                                  V2_ENSEMBLE_SHA256, apply_temperature, load_temperature)
 from src.phase_j.live_24h import Live24h
 
 FIXTURE = Path(__file__).parent / 'fixtures/prob_temperature/prob_temperature_v1.json'
@@ -70,8 +71,12 @@ def sample() -> tuple[pd.DataFrame, np.ndarray]:
 
 
 @pytest.mark.parametrize('kind', [1, 2, 3])
-def test_reference_and_swap(kind: int) -> None:
-    model = dict(load_temperature(FIXTURE, True), kind=kind)
+@pytest.mark.parametrize('path, ensemble_sha256', [(FIXTURE, None), (TRANSFORM_PATH, V2_ENSEMBLE_SHA256)],
+                         ids=['v1', 'v2'])
+def test_reference_and_swap(kind: int, path: Path, ensemble_sha256: str | None) -> None:
+    loaded = load_temperature(path, True, ensemble_sha256=ensemble_sha256)
+    assert loaded is not None and loaded['kind'] == 3
+    model = dict(loaded, kind=kind)
     rows, probabilities = sample()
     actual = np.array([apply_temperature(p, row, model)
                        for p, row in zip(probabilities, rows.to_dict('records'))])
@@ -82,6 +87,16 @@ def test_reference_and_swap(kind: int) -> None:
     reverse = np.array([apply_temperature(1-p, row, model)
                         for p, row in zip(probabilities, swapped.to_dict('records'))])
     assert np.max(np.abs(actual + reverse - 1)) < TOLERANCE
+
+
+def test_v2_pair_and_sha(tmp_path: Path) -> None:
+    v1 = load_temperature(enabled=True)
+    v2 = load_temperature(enabled=True, ensemble_sha256=V2_ENSEMBLE_SHA256)
+    assert v1 != v2 == load_temperature(TRANSFORM_V2_PATH, True, ensemble_sha256=V2_ENSEMBLE_SHA256)
+    path = tmp_path / 'prob_temperature_v2.json'
+    path.write_bytes(TRANSFORM_V2_PATH.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='SHA256'):
+        load_temperature(path, True, ensemble_sha256=V2_ENSEMBLE_SHA256)
 
 
 def test_off_is_exact_identity(tmp_path: Path) -> None:

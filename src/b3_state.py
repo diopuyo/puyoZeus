@@ -245,7 +245,7 @@ class SideState:
             self.forecast.observe(t, side.get("formula"), side.get("raw_cnn_board"), side=side)
         self.slide = bool(side.get("next_slide_motion"))
         if self.split_on_place:
-            tc = side.get("tsumo_count")
+            tc = side.get("placement_total", side.get("tsumo_count"))
             if tc is not None:
                 if self.tsumo is not None and int(tc) > self.tsumo and (
                         self.formula_valid_t is None or t - self.formula_valid_t >= PLACE_GAP_SEC):

@@ -242,6 +242,25 @@ def test_real_formula_continuation_revokes_early_end(tracker: ExchangeEventTrack
     assert tracker.source == "S3"
 
 
+def test_verified_end_separates_new_chain_even_when_first_steps_were_missed(tracker: ExchangeEventTracker) -> None:
+    from src.chain_id_resolver import ChainObservation, ObservationKind
+
+    inputs = dict(static=static(), prefire_sides=np.zeros((2, len(SIDE_COLUMNS))), score_elapsed_sec=2.0)
+    tracker.fire(t_sec=2, triggers=(2, None), observations=(ChainObservation(
+        "1P", 2, ObservationKind.FORMULA_STEP, chain_count=1, total_score=40),), **inputs)
+    tracker.end("1P", 3, "next", verified=True)
+    tracker.fire(t_sec=3.1, triggers=(2, None), observations=(ChainObservation(
+        "1P", 3.1, ObservationKind.FORMULA_STEP, chain_count=1, total_score=40),), **inputs)
+    tracker.activity("1P", 3.1)
+    assert tracker.current.chains[0].end_signal_sec == 3
+    tracker.fire(t_sec=4, triggers=(3.9, None), observations=(ChainObservation(
+        "1P", 4, ObservationKind.FORMULA_STEP, chain_count=2, total_score=360),), **inputs)
+    first, second = tracker.current.chains
+    assert first.end_signals == [{"t_sec": 3, "reason": "next", "verified_sec": 3}]
+    assert second.trigger_sec == 3.9 and second.chain_id != first.chain_id
+    assert tracker.resolver.active()[0].step_count == 2
+
+
 def test_physical_interval_closes_even_when_static_model_is_unavailable(tracker: ExchangeEventTracker) -> None:
     fire(tracker)
     tracker.end("1P", 3, "next")

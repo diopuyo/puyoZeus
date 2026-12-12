@@ -753,12 +753,15 @@ class ExchangeEventOverlay:
                 reason = signal.update(result, snapshot, t_sec) if signal is not None else None
                 recent_formula = (self._last_formula[idx] is not None and
                                   t_sec - self._last_formula[idx] < FORMULA_SESSION_RESET_SEC)
+                verified_end = getattr(side, "verified_chain_end", None)
                 blocked = formula_visible[idx] or (reason == "slide" and recent_formula)
                 if blocked and signal is not None:
                     invalidate = getattr(signal, "invalidate", None)
                     if invalidate is not None:
                         invalidate()
-                if reason and not blocked:
+                if verified_end is not None:
+                    self.tracker.end(label, t_sec, verified_end, verified=True)
+                elif reason and not blocked:
                     self.tracker.end(label, t_sec, reason)
             if counts[idx] > self._counts[idx]:
                 self.tracker.finalize(label, t_sec, deltas[idx])

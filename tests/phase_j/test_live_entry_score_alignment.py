@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from src.match_score_alignment import GRID
-from src.phase_j import live_entry_score_alignment as entry
+from src.phase_j import live_entry_score_alignment as entry, live_score_box
 from src.phase_j.live_device import PuyoScreenVerifier
 
 
@@ -46,3 +46,15 @@ def test_fixed_score_and_formula_skip_search() -> None:
     verifier.score = SimpleNamespace(read_side=lambda *_: (None, 0),
                                      read_formula_side=lambda *_: SimpleNamespace(valid=True))
     assert verifier.score_ok(None, '1P')
+
+
+def test_shifted_formula_is_checked_only_when_enabled(monkeypatch) -> None:
+    verifier = object.__new__(PuyoScreenVerifier)
+    verifier.relaxed = True
+    verifier.score = SimpleNamespace(read_side=lambda *_: (None, 0),
+                                     read_formula_side=lambda *_: SimpleNamespace(valid=False),
+                                     _region_offsets={'2P': (0, 0)})
+    monkeypatch.setattr(live_score_box, 'nearby_formula', lambda *_: (50, 66))
+    assert not verifier.score_ok(None, '2P')
+    verifier._recover_shifted_score = True
+    assert verifier.score_ok(None, '2P')
