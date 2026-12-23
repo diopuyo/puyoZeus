@@ -1,11 +1,13 @@
 """学習行と同じ状態・更新契機・特徴を使う、未来を持たないB3入力口。"""
 from __future__ import annotations
 
+from bisect import bisect_right, insort_right
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from operator import attrgetter
 from time import perf_counter
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -13,8 +15,13 @@ from src import b3_rows
 from src.b3_state import GameState, MATCH_TIME_EPS, SIDE_NAMES
 from src.b3_timing import TimingTable
 from src.b3_profile import profile, span
+from src.production_config import prefire_layer_enabled
+
+if TYPE_CHECKING:
+    from src.prefire_hand import HandInput
 
 MS = 1000.0
+_QUEUE_TIME = attrgetter('t_sec')
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,9 @@ class StreamingGameState(GameState):
         self.start_key: tuple[int, int] | None = None
         self.start_t = float('inf')
         self.started = False
+        self.prefire_next: list[tuple[int, ...]] | None = [(), ()] if prefire_layer_enabled() else None
+        self.prefire_next_game: int | None = None
+        self.prefire_queues: tuple[list[QueueObservation], ...] = ([], []) if self.prefire_next is not None else ()
 
     continuous_ledger = False
     _ledger_game: int | None = None
@@ -53,6 +63,11 @@ class StreamingGameState(GameState):
         if saved is not None:
             self.sl = saved
         self._ledger_game = game_idx
+        if self.prefire_next is not None:
+            self.prefire_next[:] = [(), ()]
+            self.prefire_next_game = None
+            for history in self.prefire_queues:
+                history.clear()
 
     def accept(self, frame: dict, queues: tuple[QueueObservation, ...]) -> None:
         for q in queues:
@@ -106,17 +121,57 @@ class StreamingGameState(GameState):
                 st.lean_row, st.queue, st.queue_t = r.index, q, min(r.t_sec, self.t)
                 self.colors.add_queue(q)
 
+    def observe_prefire_lean(self) -> None:
+        from src.prefire_hand import LEAN_TOL
+        for r in self.pending:
+            # lean と観測の番号体系は start_key で対応付ける。
+            raw_game = self.game_idx if r.game is None else r.game
+            game = self.game_idx if self.start_key == (self.game_idx, raw_game) else None
+            history = self.prefire_queues[SIDE_NAMES.index(r.side)]
+            insort_right(history, replace(r, game=game), key=_QUEUE_TIME)
+        for history in self.prefire_queues:
+            # 採用できる最新の一件と、それより後の行だけを次のコマに持ち越す。
+            eligible = bisect_right(history, self.t + LEAN_TOL, key=_QUEUE_TIME)
+            del history[:max(0, eligible - 1)]
+
+    def observe_prefire_next(self, frame: dict) -> None:
+        if self.prefire_next is None:
+            return
+        from src.prefire_hand import screen_pairs
+        reads = frame.get('_prefire_next')
+        if reads is None:
+            reads = tuple((s.get('next_pair'), s.get('dnext_pair')) for s in frame['sides'])
+        self.prefire_next[:] = [screen_pairs(next_pair, dnext_pair) for next_pair, dnext_pair in reads]
+        self.prefire_next_game = frame['game_idx']
+
+    def prefire_inputs(self) -> tuple[HandInput, ...]:
+        from src.prefire_hand import HandInput, LEAN_TOL
+        assert self.prefire_next is not None
+        observations = []
+        for side, history, screen in zip(self.sides, self.prefire_queues, self.prefire_next):
+            lean = history[0] if history and history[0].t_sec <= self.t + LEAN_TOL else None
+            observations.append(HandInput(
+                side.board, self.game_idx,
+                () if lean is None else lean.queue,
+                None if lean is None else lean.game,
+                float('nan') if lean is None else lean.t_sec,
+                screen if self.prefire_next_game == self.game_idx else (),
+            ))
+        return tuple(observations)
+
 
 class RealtimeRows:
     """探索・特徴の差替え口はrow_builder一つ。既定は学習生成器そのもの。"""
 
     def __init__(self, table: TimingTable, video_id: str = 'live',
-                 row_builder: Callable | None = None, measure_timing: bool = True) -> None:
+                 row_builder: Callable | None = None, measure_timing: bool = True,
+                 refresh_sec: float | None = None) -> None:
         self.state = StreamingGameState()
         self.table, self.video_id = table, video_id
         self.row_builder = row_builder or b3_rows._make_row
         self.boundary = False
         self.last_t = -float('inf')
+        self.refresh_sec = b3_rows.HEARTBEAT_SEC if refresh_sec is None else refresh_sec
         self.prev_icon: list = [None, None]
         self.prev_land = [0, 0]
         self.feature_ms = 0.0
@@ -153,6 +208,9 @@ class RealtimeRows:
         placed = tuple(e['side'] for e in events if e['kind'] == 'placement_signal'
                        and e['frame'] == frame['frame'])
         self.boundary |= gs.update_frame(frame, placed)
+        if gs.prefire_next is not None:
+            gs.observe_prefire_lean()
+            gs.observe_prefire_next(frame)
         if gs.started:
             self.last_t = -float('inf')
             self.prev_icon, self.prev_land = [None, None], [0, 0]
@@ -164,7 +222,7 @@ class RealtimeRows:
     def _ready(self, emit: bool) -> bool:
         gs = self.state
         self.trigger |= b3_rows._frame_triggers(gs, self.boundary, self.last_t,
-            b3_rows.HEARTBEAT_SEC, self.prev_icon, self.prev_land)
+            self.refresh_sec, self.prev_icon, self.prev_land)
         self.boundary = False
         if not self.trigger or all(s.board is None for s in gs.sides):
             return False
@@ -179,6 +237,9 @@ class RealtimeRows:
             raise b3_rows.LeakError('特徴に未来の情報が混入')
         from src.phase_j.live_light_probability import attach_context
         attach_context(self, row)
+        if gs.prefire_next is not None:
+            from src.prefire_layer import HAND_INPUT
+            row[HAND_INPUT] = gs.prefire_inputs()
         return row
 
     def _row(self, emit: bool) -> dict | None:

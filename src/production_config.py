@@ -29,6 +29,8 @@ from __future__ import annotations
 
 # 2026-11-28 試作。11/27 の39分の映像停止を知らせ、限定回数で復旧する。採用未定。
 DISTRIBUTION_INPUT_ASSIST = False
+# 2026-12-19 の OBS 実機で確認した入力待ちを案内する 0.7.3 候補。採否は候補レビューで確定。
+OBS_SOURCE_DIAGNOSIS = True
 
 # 2026-11-28 user 決定。11/27 の映像静止を知らせ、入力を開き直し、状態の変化を記録する。
 DISTRIBUTION_LIVE_FROZEN_DISPLAY = True
@@ -109,6 +111,10 @@ LIVE_EX_ARRIVAL_HOLD_DEFAULT = False
 LIVE_CHAIN_FORECAST_RECHECK_DEFAULT = False
 LIVE_CHAIN_END_FORMULA_DEFAULT = False
 
+# 2026-12-23 user「推奨どおり」(strengthen_fire_key_rt)。
+# 実時間は同じ旗の全コマ基準との勝率差 +0.086 pt、再評価の判定 3/3 項目通過。
+LIVE_EX_CLEAR_FINISHED_FIRE_DEFAULT = True
+
 # 2026-11-03: 0.6.1準備。サイト未開設のため未採用・既定OFF。確認後の手動送信だけ。
 # 2026-11-06 user 採用 (0.6.2 で ON)。本番の受け口 (Pages Functions + D1) が動くことを PC1 で確認済み
 # (管理の集計 200)。11/4 にプレビューで PC1 の collect_feedback.mjs が 41 件回収。送信は確認後の手動だけ。
@@ -181,6 +187,16 @@ DISTRIBUTION_SITE_FEEDBACK = True
 # 2026-11-30 仮版の組 E。26 区間の正解 219 件中 210 件で連鎖数が一致。
 DISTRIBUTION_CHAIN_CONTINUITY = True
 DISTRIBUTION_SPAWN_SLIDE_CLEAR = True
+# 2026-12-15 user「直しは7.3にいれて」 (landing_w78_w79)。
+# B の 26 区間で連鎖入りの公開盤の欠けが 32/281 回から 2/281 回に減った。
+DISTRIBUTION_LANDING_EMPTY_RETRACT = True
+LANDING_EVIDENCE_COMMIT_DEFAULT: bool = True
+# 2026-12-23 user「推奨どおり」(strengthen_board_drop_cells_rt)。
+# 固定した復号列の比較で増えた見逃し 0/1 件。盤の違いの寄与は 2.328 → 2.152 pt。
+BOARD_DROP_LANDING_PAIR_DEFAULT: bool = True
+# 2026-12-23 user「推奨どおり」(strengthen_board_ojama_settle_rt)。
+# 固定した復号列の比較で旗による見逃し差 0/3 件。着地判定は固定列 4 本で最大 5.0 µs。
+BOARD_OJAMA_FALL_SETTLE_RT_DEFAULT: bool = True
 DISTRIBUTION_SCORE_ROI_DIGIT_WARMUP = False
 DISTRIBUTION_DIGIT_WARMUP_BACKOFF = False
 
@@ -2045,6 +2061,12 @@ def counter_x2d_cols_enabled() -> bool:
     return os.environ.get('PUYO_COUNTER_X2D_COLS', str(int(COUNTER_X2D_COLS_DEFAULT))) == '1'
 
 
+def prefire_layer_enabled() -> bool:
+    """配信の勝率に L2H_live をかけるか。"""
+    import os
+    return os.environ.get(PREFIRE_LAYER_ENV, RELEASE_LIVE_ENV_DEFAULTS[PREFIRE_LAYER_ENV]) == '1'
+
+
 def display_shqs_enabled() -> bool:
     """連鎖中に段ごとに勝率を表示するか。"""
     import os
@@ -2195,7 +2217,23 @@ DISTRIBUTION_TSUMO_SEED_CHAIN_ADVANCE = True  # 2026-12-11 user「全てお勧�
 DISTRIBUTION_TSUMO_SEED_READ_GAP = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
 DISTRIBUTION_LIVE_SETTLED_TSUMO_COUNT = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
 DISTRIBUTION_LIVE_CHAIN_REGEN_CARRY = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
+DISTRIBUTION_LIVE_CHAIN_REGEN_BORDER = True  # 2026-12-12 23:1x user「Ok」 (border_hold_formula_read)
+LIVE_CHAIN_REGEN_BORDER_ENV = 'PUYO_LIVE_CHAIN_REGEN_BORDER'
+# 2026-12-14 user「Onで」 (border_formula_edge_w77)。
+# 実時間を ON・OFF 各18走行で比べ、勝率差は ON − OFF で −0.107 pt。
+DISTRIBUTION_LIVE_BORDER_FORMULA_EDGE = True
+LIVE_BORDER_FORMULA_EDGE_ENV = 'PUYO_LIVE_BORDER_FORMULA_EDGE'
+DISTRIBUTION_PREFIRE_LAYER = True  # 2026-12-13 11:5x user「Ok」 (prefire_l2_layer)
+PREFIRE_LAYER_ENV = 'PUYO_PREFIRE_LAYER'
+# 2026-12-23 user「推奨どおり」(strengthen_b3_refresh_rt)。
+# 0.475 秒にした OBS の更新間隔 p95 は通常対戦・10 分走行の 6/6 本で 500 ms 以下。
+DISTRIBUTION_LIVE_B3_REFRESH_SEC = 0.475
+LIVE_B3_REFRESH_SEC_ENV = 'PUYO_LIVE_B3_REFRESH_SEC'
 DISTRIBUTION_LIVE_SCENE_ALIGNMENT = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
+# 2026-12-23 採用。12/16 user「オッケー 7.3で」(scene_absolute_w81)。
+# 合成 36/36 条件を通過。補正が不要な入力では 7,286/7,286 コマが一致。
+DISTRIBUTION_LIVE_SCENE_ABSOLUTE = True
+LIVE_SCENE_ABSOLUTE_ENV = 'PUYO_LIVE_SCENE_ABSOLUTE'
 DISTRIBUTION_LIVE_BOARD_EDGE_ALIGNMENT = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
 DISTRIBUTION_LIVE_SCENE_SIDE_PUBLICATION = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
 DISTRIBUTION_RECORD_SCORE_SOURCE = True  # 2026-12-11 user「全てお勧めで」 (read_flags_702_34)
@@ -2250,6 +2288,11 @@ RELEASE_LIVE_ENV_DEFAULTS: dict[str, str] = {
     'PUYO_LIVE_RESULT_ANIMATION_HOLD': '1',
     'PUYO_CHAIN_CONTINUITY': str(int(DISTRIBUTION_CHAIN_CONTINUITY)),
     'PUYO_SPAWN_SLIDE_CLEAR': str(int(DISTRIBUTION_SPAWN_SLIDE_CLEAR)),
+    'PUYO_LANDING_EMPTY_RETRACT': str(int(DISTRIBUTION_LANDING_EMPTY_RETRACT)),
+    'PUYO_LANDING_EVIDENCE_COMMIT': str(int(LANDING_EVIDENCE_COMMIT_DEFAULT)),
+    'PUYO_BOARD_DROP_LANDING_PAIR': str(int(BOARD_DROP_LANDING_PAIR_DEFAULT)),
+    'PUYO_BOARD_OJAMA_FALL_SETTLE_RT': str(int(BOARD_OJAMA_FALL_SETTLE_RT_DEFAULT)),
+    'PUYO_LIVE_EX_CLEAR_FINISHED_FIRE': str(int(LIVE_EX_CLEAR_FINISHED_FIRE_DEFAULT)),
     'PUYO_SCORE_ROI_DIGIT_WARMUP': str(int(DISTRIBUTION_SCORE_ROI_DIGIT_WARMUP)),
     'PUYO_DIGIT_WARMUP_BACKOFF': str(int(DISTRIBUTION_DIGIT_WARMUP_BACKOFF)),
     'PUYO_COUNTER_X2D_COLS': str(int(DISTRIBUTION_COUNTER_X2D_COLS)),
@@ -2283,7 +2326,12 @@ RELEASE_LIVE_ENV_DEFAULTS: dict[str, str] = {
     'PUYO_TSUMO_SEED_READ_GAP': str(int(DISTRIBUTION_TSUMO_SEED_READ_GAP)),
     'PUYO_LIVE_SETTLED_TSUMO_COUNT': str(int(DISTRIBUTION_LIVE_SETTLED_TSUMO_COUNT)),
     'PUYO_LIVE_CHAIN_REGEN_CARRY': str(int(DISTRIBUTION_LIVE_CHAIN_REGEN_CARRY)),
+    LIVE_CHAIN_REGEN_BORDER_ENV: str(int(DISTRIBUTION_LIVE_CHAIN_REGEN_BORDER)),
+    LIVE_BORDER_FORMULA_EDGE_ENV: str(int(DISTRIBUTION_LIVE_BORDER_FORMULA_EDGE)),
+    PREFIRE_LAYER_ENV: str(int(DISTRIBUTION_PREFIRE_LAYER)),
+    LIVE_B3_REFRESH_SEC_ENV: format(DISTRIBUTION_LIVE_B3_REFRESH_SEC, 'g'),
     'PUYO_LIVE_SCENE_ALIGNMENT': str(int(DISTRIBUTION_LIVE_SCENE_ALIGNMENT)),
+    LIVE_SCENE_ABSOLUTE_ENV: str(int(DISTRIBUTION_LIVE_SCENE_ABSOLUTE)),
     'PUYO_LIVE_BOARD_EDGE_ALIGNMENT': str(int(DISTRIBUTION_LIVE_BOARD_EDGE_ALIGNMENT)),
     'PUYO_LIVE_SCENE_SIDE_PUBLICATION': str(int(DISTRIBUTION_LIVE_SCENE_SIDE_PUBLICATION)),
     'PUYO_RECORD_SCORE_SOURCE': str(int(DISTRIBUTION_RECORD_SCORE_SOURCE)),
@@ -2294,6 +2342,20 @@ RELEASE_LIVE_ENV_DEFAULTS: dict[str, str] = {
     'PUYO_CHAIN_PREFIRE_BOARD_ON_DROP': str(int(DISTRIBUTION_CHAIN_PREFIRE_BOARD_ON_DROP)),
     'PUYO_GRAVITY_SETTLE_ON_DROP': str(int(DISTRIBUTION_GRAVITY_SETTLE_ON_DROP)),
 }
+
+
+def live_b3_refresh_sec(heartbeat_sec: float) -> float | None:
+    """実時間の定期更新を前倒しする秒数を読む。0 や不正な値は既定に戻す。"""
+    import os
+
+    key = LIVE_B3_REFRESH_SEC_ENV
+    try:
+        seconds = float(os.environ.get(key, RELEASE_LIVE_ENV_DEFAULTS[key]))
+    except ValueError:
+        return None
+    return seconds if 0 < seconds < heartbeat_sec else None
+
+
 # OBS Virtual Cameraのみ24w2と同じ色行列補正。他機器の既定offは維持する。
 RELEASE_OBS_DEVICE_NAME = 'OBS Virtual Camera'
 RELEASE_OBS_COLOR_CORRECTION = '601to709'

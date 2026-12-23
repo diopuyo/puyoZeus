@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -125,6 +125,57 @@ def test_pipeline_reaches_stable_after_n_frames() -> None:
     assert last_res.p1.confirmed_board == _empty_board()
     assert last_res.p2.state == BoardState.STABLE
     assert last_res.p2.confirmed_board == p2
+
+
+def test_landing_empty_retract_defaults_on_and_can_be_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import landing_empty_retract
+    from src.production_config import DISTRIBUTION_LANDING_EMPTY_RETRACT, RELEASE_LIVE_ENV_DEFAULTS
+
+    assert DISTRIBUTION_LANDING_EMPTY_RETRACT
+    assert RELEASE_LIVE_ENV_DEFAULTS[landing_empty_retract.ENV] == "1"
+    monkeypatch.delenv(landing_empty_retract.ENV, raising=False)
+    baseline = _make_pipe(_board_with_red(12, 0), _empty_board())
+    monkeypatch.setenv(landing_empty_retract.ENV, "0")
+    disabled = _make_pipe(_board_with_red(12, 0), _empty_board())
+    assert baseline._landing_empty_retract is not None
+    assert disabled._landing_empty_retract is None
+    for idx in range(4):
+        time_sec = idx / 30
+        frame = _dummy_frame()
+        a, b = baseline.update(idx, time_sec, frame), disabled.update(idx, time_sec, frame)
+        for expected, actual in ((a.p1, b.p1), (a.p2, b.p2)):
+            assert expected.state == actual.state
+            assert expected.confirmed_board == actual.confirmed_board
+            assert expected.raw_cnn_board == actual.raw_cnn_board
+            assert expected.cnn_board == actual.cnn_board
+
+
+def test_landing_empty_retract_keeps_evaluation_board(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import landing_empty_retract
+
+    monkeypatch.setenv(landing_empty_retract.ENV, "1")
+    cell = (12, 0)
+    confirmed = _board_with_red(*cell)
+    raw = _empty_board()
+    pipe = _make_pipe(raw, raw)
+    result = pipe.update(0, 0.0, _dummy_frame())
+    assert result.is_match_active and pipe._landing_empty_retract is not None
+    ctx = pipe._sm_1p.context
+    ctx.confirmed_board = confirmed
+    pipe._landing_empty_retract["1P"]._publication_colors[cell] = COLOR_RED
+    first = replace(result.p1, raw_cnn_board=raw, confirmed_board=confirmed, evaluation_confirmed_board=None)
+
+    published = pipe._publish_landing_retractions(replace(result, p1=first))
+    assert published.p1.confirmed_board == raw
+    assert published.p1.evaluation_confirmed_board is confirmed
+    assert ctx.confirmed_board is confirmed
+    assert published.p2 is result.p2
+
+    evaluation = _board_with_red(12, 1)
+    first = replace(first, evaluation_confirmed_board=evaluation)
+    published = pipe._publish_landing_retractions(replace(result, p1=first))
+    assert published.p1.confirmed_board == raw
+    assert published.p1.evaluation_confirmed_board is evaluation
 
 
 def test_pipeline_inactive_match_keeps_menu() -> None:

@@ -17,10 +17,12 @@ import pytest
 from src import b3_column_spec
 from src.b3_net_ledger import NET_SWITCH_COLUMN
 from src.phase_j import live_light_probability as probability
+from src.prefire_layer import HAND_INPUT
 
 INFLIGHT = 'sl_inflight_p1'
-# 候補の行に無くてよいのは、子 process が基準の行に付ける候補の文脈の欄だけ。
-CONTEXT_KEYS = frozenset((probability.CONTEXT, probability.CANDIDATES))
+# 子プロセスが基準の行に付ける候補の文脈2欄と発火前の層の入力は、列の照合から外す。
+# 発火前の層は、候補で混ぜた勝率を基準の行 (result['row']) で補正する (live_24h._publish_prediction)。
+BASE_ONLY_KEYS = frozenset((probability.CONTEXT, probability.CANDIDATES, HAND_INPUT))
 # 候補の連鎖の段ごとの得点 (観測済みの 2 段 + 候補が足す 1 段)
 OBSERVED_STEPS = (40, 320)
 CANDIDATE_STEPS = (40, 320, 900)
@@ -71,7 +73,7 @@ def _base_and_derived(monkeypatch: pytest.MonkeyPatch, m3: bool) -> tuple[dict, 
 @pytest.mark.parametrize('m3', [True, False])
 def test_candidate_row_has_the_same_columns_as_the_base_row(monkeypatch: pytest.MonkeyPatch, m3: bool) -> None:
     base, derived = _base_and_derived(monkeypatch, m3)
-    assert set(derived) == set(base) - CONTEXT_KEYS
+    assert set(derived) == set(base) - BASE_ONLY_KEYS
     assert derived['chain_pred_l_p1'] == len(CANDIDATE_STEPS), '候補の連鎖で作り直している'
 
 

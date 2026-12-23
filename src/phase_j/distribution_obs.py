@@ -13,6 +13,10 @@ from uuid import uuid4
 TIMEOUT_SECONDS = 5
 SOURCE_PREFIX = 'puyoZeus Live'
 AUTHENTICATION_FAILED = 4009
+VIRTUAL_CAMERA_SOURCE_WARNING = (
+    'シーン全体を出力すると表示が映り込みます。仮想カメラの歯車 → 出力の種類「ソース」→ ゲーム映像。 / '
+    'Scene output can include the overlay. Virtual Camera gear → Output type: Source → game capture.'
+)
 
 
 def refresh_browser(client: ObsClient, name: str) -> None:
@@ -66,11 +70,11 @@ def authentication(password: str, salt: str, challenge: str) -> str:
 
 
 class ObsClient:
-    def __init__(self, port: int, password: str) -> None:
+    def __init__(self, port: int, password: str, *, timeout: float = TIMEOUT_SECONDS) -> None:
         from websocket import create_connection
-        direct = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT_SECONDS)
+        direct = socket.create_connection(('127.0.0.1', port), timeout=timeout)
         try:
-            self.socket = create_connection(f'ws://127.0.0.1:{port}', timeout=TIMEOUT_SECONDS,
+            self.socket = create_connection(f'ws://127.0.0.1:{port}', timeout=timeout,
                                             subprotocols=['obswebsocket.json'], socket=direct)
         except Exception:
             direct.close()
@@ -165,7 +169,7 @@ def integrate(settings: dict, url: str, apply: bool = False, scene: str | None =
         return dict(scene=target, browser_sources=overlays, applied=apply, already_added=already_added,
             url_updated=url_updated, url=url,
             virtual_camera=client.request('GetVirtualCamStatus')['outputActive'],
-            output_mode='manual_check_required', warning='シーン全体を出力すると表示が映り込みます。仮想カメラの歯車 → 出力の種類「ソース」→ ゲーム映像。 / Scene output can include the overlay. Virtual Camera gear → Output type: Source → game capture.')
+            output_mode='manual_check_required', warning=VIRTUAL_CAMERA_SOURCE_WARNING)
     except Exception as error:
         reason = ' '.join(str(error).split()).replace(' / ', ' · ')
         raise ValueError(f'OBS の操作が完了しませんでした（{reason}）。接続と現在のシーンを確認してください / OBS operation failed ({reason}); check connection and current scene') from error

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pathlib import Path
 import os
 import threading
+from unittest.mock import Mock
 
 import pytest
 from playwright.sync_api import Browser, Page, expect
@@ -121,13 +122,15 @@ def verify_analysis(page: Page, runtime: object, language: str, size: tuple) -> 
     expect(page.locator('#step-camera-mark')).to_have_text('✓')
 
 
-def test_obs_status_read_only_and_failure(browser: Browser, distribution: tuple) -> None:
+def test_obs_status_read_only_and_failure(browser: Browser, distribution: tuple,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
     runtime, url = distribution
     obs = MockObs()
     with serve(obs.handle, '127.0.0.1', 0, subprotocols=['obswebsocket.json']) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        obs_port = server.socket.getsockname()[1]
         runtime.configure({'obs_enabled': True, 'obs_password': 'secret',
-                           'obs_port': server.socket.getsockname()[1], 'language': 'ja'})
+                           'obs_port': obs_port, 'language': 'ja'})
         page = browser.new_page();page.goto(url + '/settings')
         expect(page.locator('#obs-connection')).to_contain_text('✓ 連携済み')
         assert 'GetVirtualCamStatus' in obs.calls
@@ -138,9 +141,13 @@ def test_obs_status_read_only_and_failure(browser: Browser, distribution: tuple)
         assert len(obs.calls) > calls
         assert not any(c.startswith(('Create', 'Start', 'Set')) for c in obs.calls)
         assert 'obs_password' not in page.request.get(url + '/api/state').json()['settings']
+        # 偽の OBS が停止した後の接続拒否を、クライアントの代役で再現する。
+        offline = Mock(side_effect=ConnectionRefusedError('fake OBS is offline'))
+        monkeypatch.setattr('src.phase_j.distribution_obs.ObsClient', offline)
         server.shutdown()
         page.evaluate('window.streamObsChecked=0;refreshObsStatus(window.lastDistributionState)')
         expect(page.locator('#obs-connection')).to_contain_text('OBS につながりません')
+        offline.assert_called_once_with(obs_port, 'secret')
         expect(page.locator('#toggle-runtime')).to_be_enabled()
         frame(page, 'obs_disconnected');page.close()
 

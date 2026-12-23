@@ -23,6 +23,21 @@ def completed(state: AsyncScreenState, passed: bool, feedback: bool = False) -> 
     state.worker.future.set_result(ScreenResult(state.worker.generation, 0., passed, feedback, .08))
 
 
+def test_scene_acquisition_rechecks_the_current_pixels() -> None:
+    state = AsyncScreenState(lambda image: bool(image[0, 0, 0]), judge, 1., wait_initial=False)
+    try:
+        state.size, state.last_verify = SIZE, 0.
+        completed(state, False)
+        corrected = np.ones_like(IMAGE)
+        stamp = .033
+        assert state.update(corrected, SIZE, stamp, True, recheck=True) == (True, 0)
+        assert state.latest_result is not None
+        assert state.latest_result.captured_at == stamp
+        assert state.latest_result.passed
+    finally:
+        state.close()
+
+
 def test_slow_worker_never_blocks_and_owns_snapshot() -> None:
     entered, release = Event(), Event()
     calls: list[Any] = []

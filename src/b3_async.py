@@ -152,8 +152,8 @@ def _compute(connection: Any, model_path: Path, table: TimingTable,
 
 class _StateLoop:
     def __init__(self, table: TimingTable, video: str, drop: bool,
-                 measure: bool, audit: Any) -> None:
-        self.rows = RealtimeRows(table, video, measure_timing=measure)
+                 measure: bool, audit: Any, refresh_sec: float | None = None) -> None:
+        self.rows = RealtimeRows(table, video, measure_timing=measure, refresh_sec=refresh_sec)
         self.epoch: Any = None
         self.pending: deque[dict] = deque()
         self.drop, self.measure, self.audit = drop, measure, audit
@@ -168,7 +168,7 @@ class _StateLoop:
             source = frame.get('continuity_source')
             previous = self.rows.state
             self.rows = RealtimeRows(self.rows.table, self.rows.video_id,
-                                     measure_timing=self.measure)
+                                     measure_timing=self.measure, refresh_sec=self.rows.refresh_sec)
             if source:
                 self.rows.state.continuous_ledger = True
                 if source == getattr(self, '_source', None) and previous.game_idx == frame['game_idx']:
@@ -240,7 +240,7 @@ def _pump(inputs: Any, outputs: Any, connection: Any,
 
 def _state_worker(inputs: Any, outputs: Any, connection: Any, table: TimingTable,
                   video: str, drop: bool, measure: bool, output: Path | None,
-                  include_rows: bool) -> None:
+                  include_rows: bool, refresh_sec: float | None = None) -> None:
     from src.phase_j.live_power import apply_power_policy
     apply_power_policy()
     from src.phase_j.live_priority import lower_background
@@ -257,7 +257,7 @@ def _state_worker(inputs: Any, outputs: Any, connection: Any, table: TimingTable
         if output is not None:
             from src.phase_j.live_obs_audit import open_audit
             audit = open_audit(output/'b3_state_timing.jsonl', buffering=-1)
-        state = _StateLoop(table, video, drop, measure, audit)
+        state = _StateLoop(table, video, drop, measure, audit, refresh_sec)
         _pump(inputs, outputs, connection, state, include_rows)
     except BaseException as exc:
         outputs.put({'fatal': f'{type(exc).__name__}: {exc}'})
@@ -276,13 +276,14 @@ class AsyncB3:
 
     def __init__(self, model: Path, table: TimingTable, video: str = 'live',
                  drop: bool = True, measure: bool = True,
-                 output: Path | None = None, include_rows: bool = False) -> None:
+                 output: Path | None = None, include_rows: bool = False,
+                 refresh_sec: float | None = None) -> None:
         ctx = mp.get_context('spawn')
         self.inputs, self.outputs = ctx.Queue(), ctx.Queue()
         connection, child = ctx.Pipe()
         self.compute = ctx.Process(target=_compute, args=(child, model, table, video, measure), name=COMPUTE_NAME)
         self.process = ctx.Process(target=_state_worker, args=(self.inputs, self.outputs,
-            connection, table, video, drop, measure, output, include_rows), name=STATE_NAME)
+            connection, table, video, drop, measure, output, include_rows, refresh_sec), name=STATE_NAME)
         self.finished = False
         self.closed = False
         self.output, self.submitted = output, 0

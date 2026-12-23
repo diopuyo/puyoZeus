@@ -95,7 +95,7 @@ Write-Host 'No automatic sending.'
 Write-Host "Destination: $RelayUrl"
 Write-Host $payload
 $localOnly = ([Uri]$RelayUrl).Host.EndsWith('.invalid', [StringComparison]::OrdinalIgnoreCase)
-if ($localOnly) { Write-Host 'The destination is being prepared for 0.6.0. Reviewed reports are saved locally (logs/reports).' }
+if ($localOnly) { Write-Host 'Reports you confirm are saved on this PC only.' }
 $answer = Read-Host 'Type SEND only after reviewing'
 if ($answer -cne 'SEND') { exit 0 }
 try {

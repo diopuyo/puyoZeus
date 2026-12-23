@@ -63,7 +63,11 @@ def _offset(base: np.ndarray, patch: np.ndarray) -> tuple[float, float] | None:
 
 
 class SceneTracking:
-    def __init__(self, use_next: bool, use_edge: bool) -> None:
+    def __init__(self, use_next: bool, use_edge: bool, use_absolute: bool = False) -> None:
+        self.absolute = None
+        if use_absolute:
+            from .live_scene_absolute import SceneAbsolute
+            self.absolute = SceneAbsolute()
         self.next = SceneAlignment() if use_next else None
         self.edge = BoardEdgeAlignment() if use_edge else None
         self.partial = os.getenv('PUYO_LIVE_SCENE_SIDE_PUBLICATION', '0') == '1'
@@ -78,7 +82,7 @@ class SceneTracking:
         self.native_screen_fallback = False
 
     def for_new_format(self) -> SceneTracking:
-        return SceneTracking(self.next is not None, self.edge is not None)
+        return SceneTracking(self.next is not None, self.edge is not None, self.absolute is not None)
 
     def establish(self, image: np.ndarray) -> None:
         if self.reference:

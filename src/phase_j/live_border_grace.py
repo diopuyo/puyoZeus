@@ -1,6 +1,8 @@
 """外枠線分だけの失敗を、検証済み入力の短時間に限って猶予する。"""
 from __future__ import annotations
 
+from contextvars import ContextVar
+from dataclasses import dataclass
 import os
 from typing import Any
 
@@ -13,6 +15,17 @@ GRACE_SEC = 3.0
 ANCHOR_HALF_WIDTH = 4
 ANCHOR_STRIDE = 4
 ANCHOR_MAX_MAE = 15.0
+BORDER_EDGE_POSITION_CONFIRMED: ContextVar[bool] = ContextVar('border_edge_position_confirmed', default=True)
+
+
+@dataclass(frozen=True, slots=True)
+class UnconfirmedBorderPosition:
+    """この入力の枠の位置は未確認。workerへコピーした後も同じ扱い。"""
+
+    image: Any
+
+    def copy(self) -> UnconfirmedBorderPosition:
+        return UnconfirmedBorderPosition(self.image.copy())
 
 
 def wrap_verifier(verifier: Any) -> Any:
@@ -28,9 +41,17 @@ def wrap_verifier(verifier: Any) -> Any:
 def verify_screen(verifier: Any, image: Any, captured: float,
                   size: Any, generation: int) -> bool:
     """猶予器だけに未正規化サイズと入力世代を渡す。"""
-    if isinstance(verifier, BorderGraceVerifier):
-        return verifier.verify(image, captured, size, generation)
-    return bool(verifier(image))
+    token = None
+    if isinstance(image, UnconfirmedBorderPosition):
+        token = BORDER_EDGE_POSITION_CONFIRMED.set(False)
+        image = image.image
+    try:
+        if isinstance(verifier, BorderGraceVerifier):
+            return verifier.verify(image, captured, size, generation)
+        return bool(verifier(image))
+    finally:
+        if token is not None:
+            BORDER_EDGE_POSITION_CONFIRMED.reset(token)
 
 
 def anchors(image: np.ndarray, regions: tuple) -> tuple[np.ndarray, ...]:

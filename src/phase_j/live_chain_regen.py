@@ -10,11 +10,14 @@ from typing import TYPE_CHECKING, Any
 from src.board_state_machine import BoardState
 from src.chain_continuity import MAX_READ_DIFFERENCES, pair
 from src.chain_detector import CHAIN_MECHANISM_FORMULA_READ, ChainEvent
+from src.exchange_landing_capacity import DROP_SCORE_UPPER
 from src.formula_plausibility import MIN_GROUP, SCORE_PER_PUYO, possible_stages
+from src.production_config import DISTRIBUTION_LIVE_CHAIN_REGEN_BORDER, LIVE_CHAIN_REGEN_BORDER_ENV
 from src.score_ocr import FORMULA_NEW_SESSION_MIN_GAP_SEC, FORMULA_SESSION_RESET_SEC, FORMULA_STEP_CONFIRM_FRAMES
 
 from .live_score_box import nearby_formula
 from .live_source import RECOGNITION_HZ
+from . import live_verify_split as split
 from .live_verify_split import DETAIL_KEY, SOFT_HOLD_MAX_SEC, STAGE_SCORE
 
 if TYPE_CHECKING:
@@ -35,6 +38,11 @@ MAX_HELD_FRAME_STEP = 3
 
 def enabled() -> bool:
     return os.environ.get(FLAG_ENV, '0') == '1'
+
+
+def border_enabled() -> bool:
+    return enabled() and os.environ.get(
+        LIVE_CHAIN_REGEN_BORDER_ENV, str(int(DISTRIBUTION_LIVE_CHAIN_REGEN_BORDER))) == '1'
 
 
 def _queue(side: SideResult) -> tuple[int, ...]:
@@ -243,11 +251,12 @@ class _HeldChain:
         if not self.closed:
             self.observe(image, round(now * RECOGNITION_HZ), now)
 
-    def observe(self, image: Any, index: int, now: float) -> bool:
+    def observe(self, image: Any, index: int, now: float, *,
+                detail: tuple[tuple[int | None, ...], tuple[float, ...]] | None = None) -> bool:
         if now - self.confirmed_at > FORMULA_SESSION_RESET_SEC and self.event is not None:
             self.closed = True
             return False
-        reading = self.reader.read_formula_side(image, self.side)
+        reading = self.reader.read_formula_side(image, self.side, *(detail or ()))
         terms = (reading.left, reading.right) if reading.valid else None
         if terms is None or not possible_stages(*terms):
             terms = nearby_formula(self.reader, image, self.side, self.reader._region_offsets[self.side])
@@ -335,13 +344,13 @@ class _HeldChain:
 
 
 def _capture_held(pipe: RecognitionPipeline, name: Side, prior: PipelineResult,
-                  captured_at: float) -> _HeldChain | None:
+                  captured_at: float, *, include_event: bool = True) -> _HeldChain | None:
     side = prior.p1 if name == '1P' else prior.p2
     board, queue = side.raw_cnn_board, _queue(side)
     ocr, detector = pipe._score_ocr, pipe._next_detector
     if board is None or not queue or ocr is None or detector is None:
         return None
-    event = side.chain_event
+    event = side.chain_event if include_event else None
     formula, erased = None, 0
     if event is not None:
         accum = getattr(pipe, f'_formula_accum_{name.lower()}')
@@ -356,6 +365,130 @@ def _capture_held(pipe: RecognitionPipeline, name: Side, prior: PipelineResult,
         erased = sum(step.left // SCORE_PER_PUYO for step in accum.steps)
     return _HeldChain(name, _snapshot_ocr(ocr), detector, board.copy(), queue, prior.time_sec,
                       captured_at, prior.time_sec, event, formula, erased)
+
+
+@dataclass
+class _BorderHeldChain:
+    trail: _HeldChain
+    score_before: int
+    base_power: int
+    score: _Confirmation = field(default_factory=_Confirmation)
+    preview: _Confirmation = field(default_factory=_Confirmation)
+    confirmed_score: int | None = None
+    disposition: str = ''
+
+    def interrupt(self) -> None:
+        self.trail.formula = _Confirmation()
+        self.score = _Confirmation()
+        self.preview = _Confirmation()
+
+    def observe(self, image: Any, captured: float) -> None:
+        trail = self.trail
+        now = trail.started_at + captured - trail.capture_at
+        if now - trail.started_at > SOFT_HOLD_MAX_SEC:
+            self.disposition = 'timeout'
+        if self.disposition:
+            return
+        number, _, labels, confs = trail.reader.read_side_detail(image, trail.side)
+        index = round(now * RECOGNITION_HZ)
+        if number is None:
+            self.score = _Confirmation()
+            self.preview = _Confirmation()
+            trail.observe(image, index, now, detail=(labels, confs))
+            if trail.closed:
+                self.disposition = 'formula_or_next'
+            return
+        trail.formula = _Confirmation()
+        expected = self.expected_score()
+        if expected is not None and number == expected and self.score.observe(index, (number,), MAX_HELD_FRAME_STEP):
+            self.confirmed_score = number
+        elif number != expected:
+            self.score = _Confirmation()
+        if self._score_agrees(number, expected) and self.confirmed_score == expected:
+            self._observe_preview(image, index)
+        else:
+            self.preview = _Confirmation()
+
+    def _score_agrees(self, number: int, expected: int | None) -> bool:
+        return bool(expected is not None and (number == expected or (
+            self.confirmed_score == expected and 0 < number - expected <= DROP_SCORE_UPPER)))
+
+    def _observe_preview(self, image: Any, index: int) -> None:
+        trail = self.trail
+        pairs = trail.detector.detect_both(image)
+        queue = _queue(pairs.p1 if trail.side == '1P' else pairs.p2)
+        # 得点が確定した後の繰上がりは、途中のNEXTを読めたものから順に反映する。
+        if queue and queue != trail.queue and trail.queue[2:] == queue[:2]:
+            if self.preview.observe(index, queue, MAX_HELD_FRAME_STEP):
+                trail.queue = queue
+        else:
+            self.preview = _Confirmation()
+
+    def expected_score(self) -> int | None:
+        event = self.trail.event
+        if event is None or event.base_score <= self.base_power:
+            return None
+        return self.score_before + event.base_score - self.base_power
+
+    def resume(self, side: SideResult, frame: CapturedFrame) -> ChainEvent | None:
+        if self.disposition:
+            return None
+        trail, event, expected = self.trail, self.trail.event, self.expected_score()
+        current = side.chain_event
+        if event is None or expected is None:
+            self.disposition = 'no_step'
+        elif current is not None and (current.trigger_sec != event.trigger_sec
+                                      or current.chain_count >= event.chain_count):
+            self.disposition = 'already_read' if current.trigger_sec == event.trigger_sec else 'other_chain'
+        elif frame.captured_at - trail.capture_at > SOFT_HOLD_MAX_SEC:
+            self.disposition = 'timeout'
+        else:
+            return self._check_return(side, frame, event, expected)
+        return None
+
+    def _check_return(self, side: SideResult, frame: CapturedFrame,
+                      event: ChainEvent, expected: int) -> ChainEvent | None:
+        trail = self.trail
+        preview = _queue(side)
+        if not preview or side.raw_cnn_board is None:
+            return None
+        if preview != trail.queue and trail.queue[2:] != preview[:2]:
+            self.disposition = 'next'
+        elif not trail.board_agrees(side.raw_cnn_board):
+            self.disposition = 'board'
+        else:
+            number, _ = trail.reader.read_side(frame.image, trail.side)
+            if number is None:
+                return None
+            # 保留中に式の点数を確認済みなら、復帰までの落下点を既存の1手分の上限に絞る。
+            if self._score_agrees(number, expected):
+                self.disposition = 'joined'
+                return event
+            self.disposition = 'score'
+        return None
+
+
+def _capture_border(pipe: RecognitionPipeline, name: Side, prior: PipelineResult,
+                    captured_at: float) -> _BorderHeldChain | None:
+    accum = getattr(pipe, f'_formula_accum_{name.lower()}', None)
+    tracker = getattr(pipe, f'_score_tracker_{name.lower()}', None)
+    score = None if tracker is None else tracker.last_score
+    if score is None:
+        return None
+    ended = bool(accum is not None and (accum._placed_after_step
+                 or (accum.last_valid_t is not None
+                     and prior.time_sec - accum.last_valid_t > FORMULA_SESSION_RESET_SEC)))
+    trail = _capture_held(pipe, name, prior, captured_at, include_event=not ended)
+    if trail is None:
+        return None
+    if trail.last_terms is not None and not accum._saw_interlude:
+        score += trail.last_terms[0] * trail.last_terms[1]
+    return _BorderHeldChain(trail, score, trail.event.base_score if trail.event is not None else 0)
+
+
+def _active_match(result: PipelineResult) -> bool:
+    return bool(result.is_match_active and not result.match_end_locked
+                and (result.p1.score != 0 or result.p2.score != 0))
 
 
 def _opening(result: PipelineResult, previous: PipelineResult | None) -> bool:
@@ -373,16 +506,26 @@ class LiveChainRegenCarry:
         self.captured_at: float | None = None
         self.held: _HeldChain | None = None
         self.pending: dict[str, _Continuation] = {}
+        self._border_enabled = border_enabled()
+        self._border_held: dict[str, _BorderHeldChain] | None = None
+        self._border_resuming = False
+        self._border_updates: dict[str, ChainEvent] = {}
 
     def clear(self) -> None:
         self.last = None
         self.captured_at = None
         self.held = None
         self.pending.clear()
+        self._border_held = None
+        self._border_resuming = False
+        self._border_updates.clear()
 
     def observe_hold(self, pipe: RecognitionPipeline, diagnostics: dict[str, Any],
-                     sample: tuple[Any, float] | None) -> None:
+                     sample: tuple[Any, float] | None, *, phase: str = 'no_puyo_screen',
+                     match_end_locked: bool = False) -> None:
         failure = diagnostics.get(DETAIL_KEY) or {}
+        if self._border_enabled:
+            self._observe_border(pipe, diagnostics, sample, phase, match_end_locked)
         if sample is None or not diagnostics.get('transport_ready') or failure.get('stage') != STAGE_SCORE:
             self.held = None
             return
@@ -398,10 +541,39 @@ class LiveChainRegenCarry:
         if self.held is not None:
             self.held.observe_hold(*sample)
 
-    def hold(self, pipe: RecognitionPipeline, diagnostics: dict[str, Any]) -> None:
+    def _observe_border(self, pipe: RecognitionPipeline, diagnostics: dict[str, Any],
+                        sample: tuple[Any, float] | None, phase: str, match_end_locked: bool) -> None:
+        if self._border_resuming:
+            self._border_resuming = False
+            self._border_held = None
+        failure = diagnostics.get(DETAIL_KEY) or {}
+        if (match_end_locked or phase != 'no_puyo_screen' or sample is None
+                or not diagnostics.get('transport_ready') or failure.get('stage') != split.STAGE_BORDER):
+            self._border_held = None
+            return
+        if (diagnostics.get(split.KIND_KEY) != split.KIND_TRANSIENT
+                or failure.get('failed_edges') != split.MAX_TRANSIENT_FAILED_EDGES):
+            # 同じ保留に2辺の失敗が混じっても、そこまでに確かめた段は保持する。
+            for trail in (self._border_held or {}).values():
+                trail.interrupt()
+            return
+        if self._border_held is None:
+            self._border_held = {}
+            if self.last is not None and self.captured_at is not None and _active_match(self.last):
+                for name in ('1P', '2P'):
+                    saved = _capture_border(pipe, name, self.last, self.captured_at)
+                    if saved is not None:
+                        self._border_held[name] = saved
+        for trail in self._border_held.values():
+            trail.observe(*sample)
+
+    def hold(self, pipe: RecognitionPipeline, diagnostics: dict[str, Any], *, same_scene: bool = False) -> None:
         prior = self.last
         self.last = None
         self.pending.clear()
+        if not same_scene:
+            self._border_held = None
+            self._border_updates.clear()
         if self.held is not None:
             self.held.reset = True
         failure = diagnostics.get(DETAIL_KEY) or {}
@@ -421,6 +593,28 @@ class LiveChainRegenCarry:
         if saved is not None:
             self.pending[name] = saved
 
+    def _publish_border(self, side: SideResult, frame: CapturedFrame) -> SideResult:
+        trails = self._border_held or {}
+        trail = trails.get(side.side)
+        if trail is not None:
+            event = trail.resume(side, frame)
+            if trail.disposition:
+                del trails[side.side]
+            if event is not None:
+                self._border_updates[side.side] = event
+                return replace(side, chain_event=event)
+        saved = self._border_updates.get(side.side)
+        current = side.chain_event
+        if saved is not None and current is not None:
+            if current.trigger_sec != saved.trigger_sec:
+                del self._border_updates[side.side]
+            elif current.chain_count < saved.chain_count:
+                # 同じ発火の古い段数を戻すと台帳で別の連鎖になる。
+                return replace(side, chain_event=saved)
+            elif current.chain_count > saved.chain_count:
+                self._border_updates[side.side] = current
+        return side
+
     def publish(self, result: PipelineResult, frame: CapturedFrame) -> PipelineResult:
         prior, self.last = self.last, result
         self.captured_at = getattr(frame, 'captured_at', None)
@@ -428,11 +622,18 @@ class LiveChainRegenCarry:
         if opening or result.match_end_locked:
             self.pending.clear()
             self.held = None
+        if self._border_enabled:
+            self._border_resuming = True
+            if not _active_match(result):
+                self._border_held = None
+                self._border_updates.clear()
         sides = [result.p1, result.p2]
         for i, side in enumerate(sides):
             if opening and side.state is BoardState.MENU and side.chain_event is not None:
                 sides[i] = replace(side, chain_event=None)
                 continue
+            if self._border_enabled:
+                sides[i] = self._publish_border(side, frame)
             if self.held is not None and self.held.side == side.side:
                 trail = self.held
                 event = trail.resume(side, frame) if result.is_match_active else None

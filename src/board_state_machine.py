@@ -1312,7 +1312,7 @@ class BoardStateMachine:
         budget_on = _placed_budget.enabled()
         budget_before = (self._ctx.confirmed_board.copy()
                          if budget_on and self._ctx.confirmed_board is not None else None)
-
+        state_before = self._ctx.state
         fall_settled = self._update_transition(signals, persist)
 
         # next_queue 更新 (next_pair が新規確定なら追加)
@@ -1334,7 +1334,7 @@ class BoardStateMachine:
 
         # 旗 PUYO_BOARD_PERSIST_ADOPT (既定 OFF): CNN が続けて同じに読んだ支えのある升を確定盤に取り込む
         if persist:
-            _persist_adopt.step(self._ctx, signals, self, fall_settled=fall_settled)
+            _persist_adopt.step(self._ctx, signals, self, fall_settled=fall_settled, state_before=state_before)
 
         if budget_on:
             if self._ctx.state == BoardState.CHAIN:
@@ -1357,6 +1357,8 @@ class BoardStateMachine:
                 break
         fall_settled = (new_state in (None, self._ctx.state) and persist
                         and _persist_adopt.fall_has_settled(self._ctx, signals, self))
+        if not fall_settled and persist and new_state in (None, BoardState.STABLE, BoardState.TSUMO_FALL):
+            fall_settled = _persist_adopt.drop_pair_has_settled(self._ctx, signals, self)
         if fall_settled:
             new_state = BoardState.STABLE
         if new_state is None:

@@ -315,7 +315,8 @@ def run_live(options: argparse.Namespace) -> dict[str, Any]:
         bridge.b3 = LiveB3(options.b3_model, options.b3_timing_table, options.output,
                            async_enabled=getattr(options, 'b3_async', False),
                            completion_driven=getattr(options, 'display_completion_driven', False),
-                           fast_ema=getattr(options, 'display_fast_ema', False))
+                           fast_ema=getattr(options, 'display_fast_ema', False),
+                           realtime=options.realtime)
         bridge.on_b3_completed = sink.completed
     bridge.async_counter = getattr(options, 'async_counter', True)
     bridge.switch_smoothing = getattr(options, 'switch_smoothing', False)

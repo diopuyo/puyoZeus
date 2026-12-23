@@ -37,7 +37,7 @@ from src import next_recolor_pair_guard
 from src.row1_guard import Row1Guard
 from src.hidden_row_inferrer import infer_hidden_row
 from src.probabilistic_board import ProbabilisticBoard
-from src import spawn_slide_clear as _spawn_clear
+from src import landing_empty_retract, spawn_slide_clear as _spawn_clear
 from src import board_persist_adopt
 from src.board_persist_turn import PersistTurn
 from src.production_config import TSUMO_COUNT_FROM_NEXT_DEFAULT, TSUMO_COUNT_FROM_NEXT_ENV
@@ -987,6 +987,7 @@ class RecognitionPipeline:
     # user 8/19・10/23 の決まり「得点が 0 同士なら試合前、動いた瞬間試合開始。増えた値が 2 回続けて
     # 読めたら開始」。1 回だけの読み違い (単発の誤読) で試合開始にしないための最小の確認数。
     LOCKDOWN_START_CONFIRM_READS: int = 2
+    LOCKDOWN_OPENING_PIECES: int = 2  # 最初に落下する組ぷよの升数
 
     # cycle 71f (提案 A): score 動きで in_match 強制復帰判定の window と閾値.
     # SCORE_MOVE_WINDOW_FRAMES 内に SCORE_MOVE_MIN_DELTA 以上動いていれば
@@ -2172,6 +2173,7 @@ class RecognitionPipeline:
         from collections import Counter as _Counter, deque as _deque
         # サイクル66: 累積確定 tsumo (= TSUMO_FALL→STABLE 後に commit)
         self._persist_turn: PersistTurn | None = None
+        self._landing_entry_evidence: dict[str, tuple[float, np.ndarray]] = {}
         use_preview = os.environ.get(TSUMO_COUNT_FROM_NEXT_ENV, str(int(TSUMO_COUNT_FROM_NEXT_DEFAULT)))
         self._preview_count = PreviewCount() if use_preview == "1" else None
         self._settled_tsumo = SettledTsumoCount() if os.environ.get(LIVE_SETTLED_TSUMO_COUNT_ENV) == '1' else None
@@ -2594,6 +2596,10 @@ class RecognitionPipeline:
         # (未参照時は空 dict のまま、bit-identical に影響しない)。
         self._stable_color_memory_1p: dict[tuple[int, int], int] = {}
         self._stable_color_memory_2p: dict[tuple[int, int], int] = {}
+        self._landing_empty_retract = (
+            {side: landing_empty_retract.LandingEmptyRetract() for side in ("1P", "2P")}
+            if landing_empty_retract.enabled() else None
+        )
         # W25固着対策 (2026-08-18、data/verify/diag_w25_regression2_2026-08-18/):
         # セル単位の「生CNN観測が連続して9を示している間の開始time_sec」
         # (1P/2P 別)。 会計整合フィルタが直近安定色メモリを永久に信用し続け、
@@ -4429,6 +4435,7 @@ class RecognitionPipeline:
         self._lockdown_score_start_confirmed: bool = False
         self._lockdown_inc_value: dict[str, int | None] = {"1P": None, "2P": None}
         self._lockdown_inc_run: dict[str, int] = {"1P": 0, "2P": 0}
+        self._lockdown_opening_piece_frame: int | None = None
 
     def _count_lockdown_increase(self, side: str, raw: int | None) -> int:
         """その側の「0 より大きい同じ値」の連続読取り数を更新して返す。
@@ -4450,16 +4457,18 @@ class RecognitionPipeline:
 
     def _observe_lockdown_score_start(
         self, match_end_locked: bool, raw_1p: int | None, raw_2p: int | None,
+        *, opening_boards: tuple[Board, Board] | None = None, frame_idx: int | None = None,
     ) -> None:
         """R37: 試合終了後、0 を経た後の増加が 2 回続けて読めたら試合開始を確定する。
 
         update() の得点読取りの直後に毎フレーム呼ぶ。OFF・確定済み・試合終了の最中でない
-        (ラッチも固定も無い) ときは何もしない。盤面の画素は使わない。
+        (ラッチも固定も無い) ときは何もしない。
         1. 両者の得点 (ScoreTracker の確定値) が 0 と読めたら「試合前」を記録する。
         2. 試合前を経た後、どちらかの側で 0 より大きい同じ値が LOCKDOWN_START_CONFIRM_READS
            回続けて読めたら確定する (ラッチの解除は次のコマの _update_post_match_lockdown_latch、
            試合終了の固定の無効化は hard_match_off の組み立て)。
         前の試合の最終得点が残る画面 (0 を経ていない) は、何が読めても数えない。
+        拡縮補正した入力では、両盤に最初の組だけがあり、左右の実読がともに増えた場合も確定する。
         """
         if not getattr(self, "_enable_lockdown_score_zero_then_move_release", False):
             return
@@ -4475,9 +4484,36 @@ class RecognitionPipeline:
             last_1p, last_2p = self._tracker_last_scores()
             self._lockdown_zero_seen = last_1p == 0 and last_2p == 0
             return
-        for side, raw in (("1P", raw_1p), ("2P", raw_2p)):
+        scores = (("1P", raw_1p), ("2P", raw_2p))
+        if opening_boards is not None and self._opening_drop_scores_advance(scores, opening_boards, frame_idx):
+            self._lockdown_score_start_confirmed = True
+            return
+        for side, raw in scores:
             if self._count_lockdown_increase(side, raw) >= self.LOCKDOWN_START_CONFIRM_READS:
                 self._lockdown_score_start_confirmed = True
+
+    def _opening_drop_scores_advance(
+        self, scores: tuple[tuple[str, int | None], ...], boards: tuple[Board, Board],
+        frame_idx: int | None,
+    ) -> bool:
+        """左右とも最初の組の落下中に実読の得点が増え続けたか。"""
+        if not self._enable_match_end_pair:
+            return False
+        counts = tuple(board.count_puyos() for board in boards)
+        if max(counts) > self.LOCKDOWN_OPENING_PIECES:
+            self._lockdown_opening_piece_frame = None
+            return False
+        # 落下中は升と升の間に来るので、直前の連続したコマで見えた組も使う。
+        preceding = frame_idx is not None and self._lockdown_opening_piece_frame == frame_idx - 1
+        self._lockdown_opening_piece_frame = frame_idx if all(counts) else None
+        if not (all(counts) or preceding):
+            return False
+        for side, value in scores:
+            previous = self._lockdown_inc_value[side]
+            if (previous is None or value is None
+                    or not 0 < previous < value <= MATCH_START_SCORE_NEAR_ZERO_THRESHOLD):
+                return False
+        return True
 
     def _tracker_last_scores(self) -> tuple[int | None, int | None]:
         """両側の ScoreTracker の最終確定値 (tracker が無い側は None)。"""
@@ -4548,6 +4584,7 @@ class RecognitionPipeline:
         self._live_delta_cache = None
         self._live_boundary_cache = None
         self._persist_turn = None
+        self._landing_entry_evidence = {}
         if getattr(self, "_preview_count", None) is not None:
             self._preview_count = PreviewCount(started=match_start_sec is not None)
         settled = getattr(self, '_settled_tsumo', None)
@@ -4719,6 +4756,9 @@ class RecognitionPipeline:
         # クリアしない (= 本メモリの設計目的そのもの、こちらは意図的に対象外)。
         self._stable_color_memory_1p.clear()
         self._stable_color_memory_2p.clear()
+        if self._landing_empty_retract is not None:
+            for watcher in self._landing_empty_retract.values():
+                watcher.reset()
         # W25固着対策: 連続9観測ストリークも試合境界でクリアする
         # (新試合に前試合のストリーク開始時刻を持ち込まない)。
         self._ojama_raw9_streak_start_1p.clear()
@@ -4833,7 +4873,7 @@ class RecognitionPipeline:
             runtime.observe(self, frame_idx, time_sec, frame)
 
     def update(
-        self, frame_idx: int, time_sec: float, frame: np.ndarray,
+        self, frame_idx: int, time_sec: float, frame: np.ndarray, *, scaled_input: bool = False,
     ) -> PipelineResult:
         """1 frame 投入、結果を返す."""
         # コマ落ちに強い数え方 (2026-10-23): この呼び出しの刻み。OFF では何もしない。
@@ -5597,6 +5637,8 @@ class RecognitionPipeline:
         # R37: 試合終了後の得点 0 → 増加の観測 (reset() の後に置き、同じコマの reset で消されない)。
         self._observe_lockdown_score_start(
             match_end_locked, _score_ocr_val_1p, _score_ocr_val_2p,
+            opening_boards=(cnn_1p_raw, cnn_2p_raw) if scaled_input else None,
+            frame_idx=frame_idx,
         )
 
         if self._enable_match_end_pair:
@@ -6299,7 +6341,55 @@ class RecognitionPipeline:
             self._preview_count.update(result)
         if board_persist_adopt.enabled():
             result = self._publish_persist_turn(result)
+            if board_persist_adopt.landing_entry_enabled():
+                result = self._publish_landing_entry(result)
+        if self._landing_empty_retract is not None:
+            result = self._publish_landing_retractions(result)
         return result
+
+    def _publish_landing_retractions(self, result: PipelineResult) -> PipelineResult:
+        """履歴・着地推論の更新を終えてから、可視段の空を公開する。"""
+        watchers = self._landing_empty_retract
+        if watchers is None or not result.is_match_active or result.match_end_locked:
+            return result
+        changes = {}
+        for name, side, machine in (("p1", result.p1, self._sm_1p), ("p2", result.p2, self._sm_2p)):
+            raw = side.raw_cnn_board
+            if raw is None:
+                continue
+            published = watchers[side.side].publication_board(machine.context.confirmed_board, raw, side.confirmed_board)
+            if published is not side.confirmed_board:
+                evaluation = side.evaluation_confirmed_board
+                if evaluation is None:
+                    evaluation = side.confirmed_board
+                changes[name] = replace(side, confirmed_board=published, evaluation_confirmed_board=evaluation)
+        return replace(result, **changes) if changes else result
+
+    def _publish_landing_entry(self, result: PipelineResult) -> PipelineResult:
+        """直前の観測を連鎖入りの公開盤へ渡す。評価盤と内部履歴には戻さない。"""
+        previous, self._landing_entry_evidence = self._landing_entry_evidence, {}
+        if not result.is_match_active or result.match_end_locked:
+            return result
+        changes = {}
+        for name, side, machine in (("p1", result.p1, self._sm_1p), ("p2", result.p2, self._sm_2p)):
+            if side.state in (BoardState.STABLE, BoardState.TSUMO_FALL):
+                evidence = board_persist_adopt.landing_entry_evidence(
+                    machine.context.confirmed_board, side.confirmed_board, side.raw_cnn_board, side.cnn_board,
+                )
+                if evidence is not None:
+                    self._landing_entry_evidence[name] = (result.time_sec, evidence)
+            elif side.state == BoardState.CHAIN and name in previous:
+                observed_at, evidence = previous[name]
+                if 0 < result.time_sec - observed_at <= board_persist_adopt.OJAMA_MAX_INTERVAL_SEC:
+                    published = board_persist_adopt.landing_entry_snapshot(
+                        side.confirmed_board, evidence, side.raw_cnn_board, side.cnn_board,
+                    )
+                    if published is not side.confirmed_board:
+                        evaluation = side.evaluation_confirmed_board
+                        if evaluation is None:
+                            evaluation = side.confirmed_board
+                        changes[name] = replace(side, confirmed_board=published, evaluation_confirmed_board=evaluation)
+        return replace(result, **changes) if changes else result
 
     def _publish_persist_turn(self, result: PipelineResult) -> PipelineResult:
         if not result.is_match_active:
@@ -9817,6 +9907,13 @@ class RecognitionPipeline:
                 )
                 if settled_chain is not None:
                     published_confirmed = evaluation_pending_board = settled_chain
+        if self._landing_empty_retract is not None:
+            cells = self._retract_empty_landing(
+                side, ctx, prev_state, prev_confirmed, _raw_cnn_board, frame_idx, time_sec,
+            )
+            if cells:
+                published_confirmed = landing_empty_retract.clear_cells(published_confirmed, cells)
+                evaluation_pending_board = landing_empty_retract.clear_cells(evaluation_pending_board, cells)
         return SideResult(
             side=side,
             state=ctx.state,
@@ -9846,6 +9943,29 @@ class RecognitionPipeline:
             landing_chain_started=_landing_chain_started,
         )
 
+
+    def _retract_empty_landing(
+        self, side: str, ctx: StateContext, prev_state: BoardState, before: Board | None,
+        raw: Board, frame_idx: int, time_sec: float,
+    ) -> tuple[landing_empty_retract.Cell, ...]:
+        watchers = self._landing_empty_retract
+        if watchers is None:
+            return ()
+        memory = self._stable_color_memory_1p if side == "1P" else self._stable_color_memory_2p
+        cells = watchers[side].step(ctx, prev_state, before, raw, frame_idx, time_sec, side, memory)
+        if cells:
+            # 次の安定盤の補完や W71 の比較にも、取り消した色を持ち越さない。
+            if side == "1P":
+                self._prev_stable_confirmed_1p = landing_empty_retract.clear_cells(
+                    self._prev_stable_confirmed_1p, cells,
+                )
+            else:
+                self._prev_stable_confirmed_2p = landing_empty_retract.clear_cells(
+                    self._prev_stable_confirmed_2p, cells,
+                )
+            if _spawn_clear.enabled():
+                _spawn_clear.remember(ctx)
+        return cells
 
     def _publish_formula_gate(self, result: PipelineResult) -> PipelineResult:
         """旗の時だけ。得点の枠合わせが済んだ側で、式が出ない連鎖の記録を公開する結果から外す (src/chain_formula_gate.py)。

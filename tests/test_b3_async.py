@@ -43,6 +43,16 @@ def test_all_events_and_snapshot_parity(tmp_path: Path, drop: bool) -> None:
     np.testing.assert_equal(state.rows.state.sl_snap, sync.state.sl_snap)
 
 
+def test_refresh_survives_state_worker_epoch_change(tmp_path: Path) -> None:
+    interval_sec = .46
+    items = iter(replay_inputs(build_record(tmp_path)))
+    state = _StateLoop(TimingTable(), 'live', True, False, None, refresh_sec=interval_sec)
+    state.accept(packet(next(items), epoch=1))
+    assert state.rows.refresh_sec == interval_sec
+    state.accept(packet(next(items), epoch=2))
+    assert state.rows.refresh_sec == interval_sec
+
+
 def test_snapshot_does_not_alias_state(tmp_path: Path) -> None:
     items = list(replay_inputs(build_record(tmp_path)))
     rows = RealtimeRows(TimingTable())

@@ -2,7 +2,7 @@
 // 確認済みのプレビューIDだけを送信する。再起動時の自動再送はしない。
 let reportPreview=null;
 const DIAGNOSTIC_SECOND_MS=1000, DIAGNOSTIC_DELAY_DIGITS=2;
-const reportLocalNotice='送信先を準備中です。確認した内容は手元 (logs/reports) に保存します / The destination is being prepared. Reviewed reports are saved locally (logs/reports).';
+const reportLocalNotice='確認した報告は手元 (logs/reports) に保存するだけです / Confirmed reports are only saved locally (logs/reports).';
 const localMessage=value=>{const parts=(value||'').split(' / ');return parts[document.documentElement.lang==='en'&&parts.length>1?1:0];};
 const errorMessage=error=>error instanceof Error?error.message:String(error);
 // 翻訳後のDOMを再利用せず、日英の原文と接頭辞を保持する。
@@ -95,7 +95,8 @@ async function appNotice() {
     get('open-feedback').hidden=state.feedback_enabled!==true;
     window.lastDiagnostics=state.diagnostics||{};renderDiagnostics();
     const d=window.lastDiagnostics;
-    setLocalMessage('input-reason',d.input_waiting?(d.input?.message||'試合が映るのを待っています / Waiting for a match to appear'):d.scanning?'入力を確認しています / Checking inputs':d.input?.message);
+    setLocalMessage('input-reason',d.input?.obs_source_diagnosis?.length?d.input.message:
+      d.input_waiting?(d.input?.message||'試合が映るのを待っています / Waiting for a match to appear'):d.scanning?'入力を確認しています / Checking inputs':d.input?.message);
     if(d.calibration==='overlay_feedback') setLocalMessage('input-reason','OBS の仮想カメラの出力を「ソース」にして、ゲームの映像だけを選んでください。 / Set OBS Virtual Camera output to Source and select only the game capture.');
     if(!window.obsLoaded) {get('obs-enabled').checked=state.settings.obs_enabled;get('obs-port').value=state.settings.obs_port;window.obsLoaded=true;}
 
@@ -205,7 +206,8 @@ function renderDiagnostics() {
       `${t('入力の解像度')}: ${d.input_resolution?.join(' × ')||'—'}`,
       `${t('1秒あたりの映像枚数')}: ${d.fps==null?'—':Number(d.fps).toFixed(1)}`, `${t('画面の調整')}: ${t(({ready:'済み',verifying:'調整中',calibrating:'調整中',waiting:'映像待ち',unknown:'確認中',error:'確認が必要'})[d.calibration]||'確認中')}`,
       `${t('表示の遅れ')}: ${d.delay_ms==null?'—':t('約 {seconds} 秒').replace('{seconds}',(Number(d.delay_ms)/DIAGNOSTIC_SECOND_MS).toFixed(DIAGNOSTIC_DELAY_DIGITS))}`,
-      `${t('最後の更新')}: ${d.last_update?new Date(d.last_update*1000).toLocaleTimeString():'—'}`
+      `${t('最後の更新')}: ${d.last_update?new Date(d.last_update*1000).toLocaleTimeString():'—'}`,
+      ...(d.input?.obs_source_diagnosis||[]).slice(1).map(row=>localMessage(row.message))
     ].join('\n');
 }
 form.addEventListener('input',renderDiagnostics);

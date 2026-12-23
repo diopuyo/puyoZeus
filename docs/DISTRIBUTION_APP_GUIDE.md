@@ -1,4 +1,4 @@
-# puyoZeus Live 0.7.2 — ZIP 版 / ZIP edition
+# puyoZeus Live 0.7.3 — ZIP 版 / ZIP edition
 
 【起動前に必ずすべて展開 / Extract All before launching】
 ZIP をダブルクリックで開いただけでは動きません。ZIP を右クリック →「すべて展開」してから、展開したフォルダの puyoZeus Live.exe を起動してください。「python312.dll が見つからないため、コードの実行を続行できません」と出た場合も、ZIP をすべて展開してから起動し直してください。
@@ -30,7 +30,11 @@ ZIP 自体には署名がありません。入手元と公開 SHA256 を確認�
 
 ## ログ
 
-自動送信はありません。設定ページのログの操作で内容を確認して確定します。既定の送信先は準備中のため、ネットワークへ送らず展開先の `logs/reports` に保存します。`tools/SendLogs.ps1` も同じです。ホスト名が `.invalid` で終わる宛先は保存のみです。実際の HTTPS 宛先を設定した場合は確認後に送信し、失敗時は手元に保存します。保存済みの内容は次の確認に含まれます。再起動だけで自動再送しません。
+自動送信はありません。設定ページで「ログを送る」を押すと、送信先 (`destination`) と送る内容が表示されます。内容を確認して確定した報告だけを、既定では `https://puyolive-site.pages.dev/api/reports` へ HTTPS で送信します。設定画面に保存だけを選ぶ項目はありません。
+
+報告の項目には、アプリの版や動作環境、設定、診断結果、直近のログなどがあります。OBS のパスワードは報告から外し、ユーザー名、PC 名、メールアドレス、ログ内のパスワードや API キーなどを伏せ字にしてから表示します。送信できなかった報告は展開先の `logs/reports` に保存されます。送信先のホスト名が `.invalid` で終わる場合も、報告はそこに保存するだけです。保存済みの未送信ログは次の確認に含まれます。再起動で自動再送しません。
+
+`tools/SendLogs.ps1` も送信先と内容を表示し、確認して `SEND` と入力したときだけ処理します。配布時の送信先はアプリと同じです。展開先の `distribution.json` に空でない `relay_url` があれば、その宛先を使います。アプリが設定を保存すると、ここにはホスト名が `.invalid` で終わる宛先が入るため、このスクリプトで確認した報告は手元に保存されます。
 
 ## ZIP 版の削除
 
@@ -58,7 +62,11 @@ The default display is the center column, black Pop theme, with expressions enab
 
 Closing the window with X only hides it in the notification area. Use Exit in the notification-area menu to stop it. Open Settings from that menu. Startup update checks and Windows autostart are off by default; automatic input detection is on.
 
-Logs are never sent automatically. Review their contents before confirming. The default destination is being prepared, so confirmed reports are saved in `logs/reports` without network access. `tools/SendLogs.ps1` behaves the same way. Destinations whose host ends in `.invalid` are local-only. With a real HTTPS destination configured, confirmed reports are sent there; failures are saved locally. Saved reports appear in the next review and are not automatically resent on restart.
+Logs are never sent automatically. In Settings, choose “Send logs” to see the destination (`destination`) and the report contents. By default, the app sends only the reports you review and confirm, over HTTPS to `https://puyolive-site.pages.dev/api/reports`. Settings does not offer a save-only option.
+
+Reports can include the app version, system information, settings, diagnostics and recent log entries. The app excludes the OBS password and masks details such as user names, computer names, email addresses, and passwords or API keys found in logs before showing the report. If sending fails, the report is saved under `logs/reports` in the extracted folder. Reports for destinations whose host ends in `.invalid` are only saved locally. Saved unsent reports are included in the next review. Restarting the app does not resend them automatically.
+
+`tools/SendLogs.ps1` also shows the destination and report contents. It proceeds only after you review them and type `SEND`. The script ships with the same destination as the app. If `distribution.json` in the extracted folder has a non-empty `relay_url`, the script uses that address. When the app saves its settings, it writes an address whose host ends in `.invalid` there, so reports you confirm in the script are saved locally.
 
 Removal is not available in settings. To remove the ZIP version, exit the app and run the bundled `アンインストール.exe` (legacy entry: `tools/Uninstall.bat`) to remove shortcuts and startup registration. At the data-removal prompt, Enter / N keeps data and Y removes it. Back up needed settings and logs, then delete the extracted folder.
 

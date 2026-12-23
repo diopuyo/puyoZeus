@@ -8,6 +8,9 @@ import pytest
 from src.phase_j.launcher import parse_user_config, build_pipeline_config, LauncherConfigError
 from src.phase_j.live_b3 import configure, LiveB3
 from src.b3_live_display import B3Display
+from src.b3_rows import HEARTBEAT_SEC
+from src.b3_timing import TimingTable
+from src.production_config import LIVE_B3_REFRESH_SEC_ENV, RELEASE_LIVE_ENV_DEFAULTS
 
 
 def test_shipped_example_enables_b3(tmp_path: Path) -> None:
@@ -36,6 +39,36 @@ def test_old_native_fails_before_model_load(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(native, '_native', SimpleNamespace())
     with pytest.raises(RuntimeError, match='c4ebcfb'):
         LiveB3(tmp_path/'missing.joblib', tmp_path/'missing.json', tmp_path)
+
+
+@pytest.mark.parametrize(('realtime', 'setting', 'expected'), [
+    (True, None, .475),
+    (True, '0', HEARTBEAT_SEC),
+    (True, 'nan', HEARTBEAT_SEC),
+    (True, '0.460', .46),
+    (False, '0.460', HEARTBEAT_SEC),
+])
+def test_b3_refresh_requires_realtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                      realtime: bool, setting: str | None, expected: float) -> None:
+    from src import puyo_core_bridge as native
+    from src.phase_j import live_b3
+
+    assert RELEASE_LIVE_ENV_DEFAULTS[LIVE_B3_REFRESH_SEC_ENV] == '0.475'
+    if setting is None:
+        monkeypatch.delenv(LIVE_B3_REFRESH_SEC_ENV, raising=False)
+    else:
+        monkeypatch.setenv(LIVE_B3_REFRESH_SEC_ENV, setting)
+    monkeypatch.setattr(native, 'NATIVE_AVAILABLE', True)
+    monkeypatch.setattr(native, '_native', SimpleNamespace(b3_search_py=object()))
+    evaluator = SimpleNamespace(columns=())
+    model = SimpleNamespace(static=evaluator, exchange=evaluator)
+    monkeypatch.setattr(live_b3, 'load_model', lambda path: model)
+    monkeypatch.setattr(LiveB3, '_open_pipeline', lambda *args: None)
+    table = tmp_path / 'timing.json'
+    table.write_text(TimingTable().to_json(), encoding='utf-8')
+    live = LiveB3(tmp_path / 'model.joblib', table, tmp_path, trial_helpers=False, realtime=realtime)
+    assert live.rows.refresh_sec == expected
+    assert live._new_rows().refresh_sec == expected
 
 
 def test_launcher_b3_optional(tmp_path: Path) -> None:

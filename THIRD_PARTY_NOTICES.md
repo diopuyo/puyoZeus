@@ -2,17 +2,56 @@
 
 puyoZeus Live のコードは MIT License（2026 diopuyo）です。同梱する第三者の部品・由来コードは、それぞれのライセンスと著作権表示に従います。この一覧は原文に代わるものではありません。
 
-以下は2026-11-02に、11月1日の OBS 試験版（24w2）の Python 環境・LICENSES と、10月22日の棚卸しを照合した結果です。0.6.1 は ZIP で配布します。第三者部品は 0.6.0 と同じです。常駐版で追加する部品と未収録の原文を区別しています。パスは特記のない限り展開先からの相対パスです。試験版の起動ファイルは利用手順の根拠にしていません。
+## 0.7.3 ZIP の同梱部品と原文の場所
 
-## Python と Python パッケージ
+パスは展開先の `PuyoLive/` からの相対パスです。`LICENSES/` には、ライセンスの原文、著作権表示、入手先などの案内を含めて 183 ファイルがあります。
+
+### Python と Python パッケージ
+
+- Python 3.12.3 embeddable の原文と内包部品の表記は `python/LICENSE.txt` にあります。
+- NumPy 2.4.4 の原文 17 ファイルは、`python/Lib/site-packages/numpy-2.4.4.dist-info/licenses/` と同じ階層で `LICENSES/numpy-2.4.4/` にあります。集約先の直下には別に `COPYING`、`LICENSE`、`LICENSE.md` があり、合わせて 20 ファイルです。OpenBLAS、LAPACK などの表記も原文を参照してください。
+- ONNX Runtime 1.30.0 の `LICENSE` と `ThirdPartyNotices.txt` は `LICENSES/onnxruntime/` と `python/Lib/site-packages/onnxruntime/` の両方にあります。
+- OpenCV の原文と第三者の表記は `LICENSES/opencv_python_headless-4.13.0.92/` の `LICENSE.txt` と `LICENSE-3RD-PARTY.txt` にあります。
+- SciPy の同梱部品は `LICENSES/scipy-1.17.1/LICENSE.txt`、PyTorch の同梱部品は `LICENSES/torch-2.5.1+cpu/` の `LICENSE` と `NOTICE` を参照してください。
+- flatbuffers 25.12.19 の Apache 2.0 原文は `LICENSES/flatbuffers-25.12.19/UPSTREAM-v25.9.23-LICENSE.txt`、入手先は `LICENSES/SOURCES.json` にあります。
+- setuptools の原文は `LICENSES/setuptools-84.0.0/LICENSE`、その内包部品の原文は `python/Lib/site-packages/setuptools/_vendor/` 以下にあります。
+
+次のフォルダにも Python パッケージの原文があります。いずれも `LICENSES/` の下です。
+
+- `attrs-26.1.0/`、`filelock-4.0.7/`、`fsspec-2026.9.0/`、`jinja2-3.1.6/`、`joblib-1.5.3/`、`jsonschema-4.26.0/`、`jsonschema_specifications-2025.9.1/`、`markupsafe-3.0.3/`
+- `mpmath-1.3.0/`、`networkx-3.7/`、`packaging-26.3/`、`pandas-3.0.2/`、`pillow-12.2.0/`、`protobuf-7.36.2/`、`python_dateutil-2.9.0.post0/`、`referencing-0.37.0/`
+- `rpds_py-2026.6.3/`、`scikit_learn-1.8.0/`、`six-1.17.0/`、`sympy-1.13.1/`、`threadpoolctl-3.7.0/`、`typing_extensions-4.16.0/`、`tzdata-2026.4/`
+
+### カメラ・通知領域・設定ウインドウ
+
+- カメラ一覧と OBS 連携に使う部品の原文は `LICENSES/cv2_enumerate_cameras-1.4.0/` と `LICENSES/websocket_client-1.8.0/` にあります。
+- pystray 0.19.5 の原文は `LICENSES/pystray-0.19.5/` の `COPYING` と `COPYING.LGPL`、ソースの入手先と差し替え方法は `LICENSES/PYSTRAY_SOURCE.md` にあります。
+- 設定ウインドウに使う部品の原文は `LICENSES/` の `pywebview-6.1/`、`bottle-0.13.4/`、`pythonnet-3.2.1/`、`clr_loader-0.3.1/`、`cffi-2.1.1/`（libffi の表記を含む）、`pycparser-3.12/`、`proxy_tools-0.1.0/` にあります。
+- WebView2 SDK 1.0.2957.106 の原文と第三者通知は `LICENSES/Microsoft.Web.WebView2-1.0.2957.106/` の `LICENSE.txt` と `NOTICE.txt` にあります。
+
+### ネイティブ部品・フォント・画像
+
+- `puyo_core` の由来コードの原文 4 ファイルは `LICENSES/puyo_core/` にあります。ama は `ama-MIT.txt`、puyoai は `puyoai-MIT.txt`、rapidhash は `rapidhash-BSD.txt`、LLVM は `LLVM.txt` を参照してください。
+- Rust 依存部品の原文は `LICENSES/rust/` にあります。51 パッケージのフォルダ内に 102 ファイルあり、`Cargo.lock` と原文の取得元を記録した `sources.json` を含めて 104 ファイルです。
+- Microsoft Visual C++ ランタイムの DLL は展開先直下、`python/`、各 Python パッケージの付属フォルダにあります。適用される条件は Microsoft の再頒布条件です。
+- Dela Gothic One と Noto Sans JP は `app/src/phase_j/fonts/` にあります。SIL Open Font License 1.1 の原文は同じフォルダの `DelaGothicOne-Regular-OFL.txt` と `NotoSansJP-OFL.txt` です。
+- ゼウスくんとロゴの画像はルートの `LICENSE` に従います。認識に使うゲーム素材の権利は各権利者に帰属します。
+
+## 旧版の調査記録（2026 年 11 月）
+
+2026 年 11 月の試験版と 0.6.1 の記録です。0.7.3 の記述は同版の ZIP のファイル一覧に基づきます。
+
+2026-11-02 に、11月1日の OBS 試験版の Python 環境と `LICENSES/` を、10月22日の棚卸しと照合しました。0.6.1 の配布形式は ZIP で、第三者部品は 0.6.0 と同じでした。調査には、常駐版に加わる部品と、試験版で原文を確認できなかった部品の記録も含まれます。パスは特記のない限り展開先からの相対パスです。試験版の起動ファイルは利用手順の根拠にしていません。
+
+### Python と Python パッケージ
 
 Python 3.12.3 embeddable: Python Software Foundation License（PSF-2.0）。原文は `python/LICENSE.txt`。Pythonが内包する部品の記載もこのファイルを参照してください。
 
-下記31件は試験版の `python/Lib/site-packages/` 内のパッケージ情報を確認しました。dist-info 内に原文がある28件は `LICENSES/` にも収録されていますが、NumPyの原文は集約先だけでは揃いません。ONNX Runtimeの原文はパッケージ本体側にあります。
+2026 年 11 月の調査では、試験版の `python/Lib/site-packages/` で下記 31 件のパッケージ情報を確認しました。dist-info 内に原文があった 28 件は、試験版の `LICENSES/` にも原文がありました。NumPy の原文の一部は集約先に揃っておらず、ONNX Runtime の原文はパッケージ本体にありました。
 
 - attrs 26.1.0: MIT。原文: `LICENSES/attrs-26.1.0/LICENSE`。
 - filelock 4.0.7: MIT。原文: `LICENSES/filelock-4.0.7/LICENSE`。
-- flatbuffers 25.12.19: Apache 2.0。原文: `LICENSES/flatbuffers-25.12.19/UPSTREAM-v25.9.23-LICENSE.txt`（下記組立記録参照）。
+- flatbuffers 25.12.19: Apache 2.0。原文: `LICENSES/flatbuffers-25.12.19/UPSTREAM-v25.9.23-LICENSE.txt`（後述）。
 - fsspec 2026.9.0: BSD-3-Clause。原文: `LICENSES/fsspec-2026.9.0/LICENSE`。
 - Jinja2 3.1.6: BSD-3-Clause。原文: `LICENSES/jinja2-3.1.6/LICENSE.txt`。
 - joblib 1.5.3: BSD-3-Clause。原文: `LICENSES/joblib-1.5.3/LICENSE.txt`。
@@ -28,7 +67,7 @@ Python 3.12.3 embeddable: Python Software Foundation License（PSF-2.0）。原�
 - pandas 3.0.2: BSD-3-Clause。原文: `LICENSES/pandas-3.0.2/LICENSE`。
 - pillow 12.2.0: MIT-CMU。原文: `LICENSES/pillow-12.2.0/LICENSE`。
 - protobuf 7.36.2: 3-Clause BSD License。原文: `LICENSES/protobuf-7.36.2/LICENSE`。
-- puyo_core 0.1.0: 自作コードはMIT、由来コード・依存crateは後述。原文: 由来コードの原文はリポジトリの `native/puyo_core/licenses/`（配布物は未収録）。
+- puyo_core 0.1.0: 自作コードはMIT、由来コード・依存crateは後述。由来コードの原文はリポジトリの `native/puyo_core/licenses/` にあります。2026 年 11 月に調べた試験版にはこれらの原文がありませんでした。0.7.3 の ZIP では `LICENSES/puyo_core/` に収録されています。
 - python-dateutil 2.9.0.post0: Apache-2.0 / BSD-3-Clause。原文: `LICENSES/python_dateutil-2.9.0.post0/LICENSE`。
 - referencing 0.37.0: MIT。原文: `LICENSES/referencing-0.37.0/COPYING`。
 - rpds-py 2026.6.3: MIT。原文: `LICENSES/rpds_py-2026.6.3/LICENSE`。
@@ -42,73 +81,73 @@ Python 3.12.3 embeddable: Python Software Foundation License（PSF-2.0）。原�
 - typing_extensions 4.16.0: PSF-2.0。原文: `LICENSES/typing_extensions-4.16.0/LICENSE`。
 - tzdata 2026.4: Apache-2.0。原文: `LICENSES/tzdata-2026.4/LICENSE`、`LICENSES/tzdata-2026.4/LICENSE_APACHE`。
 
-## 内包する部品・ネイティブコード
+### 内包する部品・ネイティブコード
 
-- NumPyの原文は `python/Lib/site-packages/numpy-2.4.4.dist-info/licenses/` 以下に16件あります。`LICENSES/numpy-2.4.4/` は同名ファイルをまとめる作りのため、ハッシュ一致で確認できた原文は4件/16件です。NumPy本体・内包部品の原文は元のディレクトリ構造ごと保存してください。OpenBLAS、LAPACK、GCCランタイムなどの条件も原文を参照してください。
-- SciPyの内包部品は `LICENSES/scipy-1.17.1/LICENSE.txt`、PyTorchの内包部品は `LICENSES/torch-2.5.1+cpu/LICENSE` と `NOTICE` に記載されています。BSD、MIT、Apacheなどの条件を、本体のライセンスだけに置き換えないでください。
-- OpenCVの第三者表記は `LICENSES/opencv_python_headless-4.13.0.92/LICENSE-3RD-PARTY.txt`。試験版でファイル名に `ffmpeg` を含むものは0件でした。最終zipでも確認が必要です。
+- 2026 年 11 月の調査では、試験版の `python/Lib/site-packages/numpy-2.4.4.dist-info/licenses/` 以下の NumPy の原文を 16 件と数えました。`LICENSES/numpy-2.4.4/` は同名ファイルをまとめる作りで、ハッシュが一致した原文は 16 件中 4 件でした。0.7.3 の ZIP の集約先には、NumPy 本体と内包部品の原文 17 ファイルが元と同じ相対パスで入っています。OpenBLAS、LAPACK、GCC ランタイムなどの条件は原文に記載されています。
+- SciPy の内包部品は `LICENSES/scipy-1.17.1/LICENSE.txt`、PyTorch の内包部品は `LICENSES/torch-2.5.1+cpu/LICENSE` と `NOTICE` に記載されています。BSD、MIT、Apache などの条件は内包部品ごとに原文に記載されています。
+- OpenCV の第三者表記は `LICENSES/opencv_python_headless-4.13.0.92/LICENSE-3RD-PARTY.txt` にあります。2026 年 11 月に調べた試験版で、ファイル名に `ffmpeg` を含むものは 0 件でした。0.7.3 の ZIP のファイル一覧でも 0 件でした。
 - setuptoolsの内包部品は `python/Lib/site-packages/setuptools/_vendor/` 内の各原文も参照してください。これらは `LICENSES/setuptools-84.0.0/LICENSE` だけでは網羅されません。
-- `puyo_core` は本プロジェクトのRust拡張です。参照・移植した citrus610/ama は MIT、puyoai は MIT、rapidhash は BSD-2-Clause、LLVM由来部分は Apache-2.0 WITH LLVM-exception。リポジトリ内の原文は `native/puyo_core/licenses/ama-MIT.txt`、`puyoai-MIT.txt`、`rapidhash-BSD.txt`、`LLVM.txt` です。試験版の `LICENSES/` にはこれらの原文がなく、配布物への収録を要確認です。
-- `app/src/phase_j/puyo_live_exact.dll` を確認しました。由来コードとビルドに含まれるランタイムについて、上記のMIT・LLVM等の原文を最終ビルドに合わせて収録してください。
-- `app/models/ama_plain/ama_reference.exe` を確認しました。棚卸しでは puyoai/ama（MIT）、jsoncpp（MIT / Public Domain）、glog（BSD-3-Clause）、libstdc++・libgcc（GPL-3.0以降と GCC Runtime Library Exception）、mingw-w64 / winpthreads の表記が挙げられています。これらの原文一式は試験版の `LICENSES/` では確認できません。フォークの由来・権利者表記も含め、最終バイナリのビルド材料と照合が必要です。
-- Rust依存crateには MIT / Apache-2.0、unicode-ident の Unicode-3.0 等が含まれます。試験版に `LICENSES/rust/` はありません。最終ビルドの `Cargo.lock` と使用部品に基づく一覧・原文が必要です。
-- Microsoft Visual C++ランタイム（`vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll` 等）を確認しました。Microsoftの再頒布可能コードの条件が適用されます。試験版の `LICENSES/` に条件文書は見当たらず、配布元・版に対応した条件の確認と原文収録が未了です。
+- `puyo_core` は本プロジェクトの Rust 拡張です。参照・移植した citrus610/ama は MIT、puyoai は MIT、rapidhash は BSD-2-Clause、LLVM 由来部分は Apache-2.0 WITH LLVM-exception。リポジトリ内の原文は `native/puyo_core/licenses/ama-MIT.txt`、`puyoai-MIT.txt`、`rapidhash-BSD.txt`、`LLVM.txt` です。2026 年 11 月に調べた試験版の `LICENSES/` にはこれらの原文がありませんでした。0.7.3 の ZIP の `LICENSES/puyo_core/` には 4 ファイルがあります。
+- 2026 年 11 月の試験版には `app/src/phase_j/puyo_live_exact.dll` がありました。当時の調査では、由来コードとビルドに含まれるランタイムの MIT・LLVM 等の原文が、最終ビルドに対応する形で収録されているかは未確認でした。0.7.3 の ZIP には同 DLL と `LICENSES/puyo_core/` の由来コードの原文があります。
+- 2026 年 11 月の試験版には `app/models/ama_plain/ama_reference.exe` がありました。棚卸しでは puyoai/ama（MIT）、jsoncpp（MIT / Public Domain）、glog（BSD-3-Clause）、libstdc++・libgcc（GPL-3.0以降と GCC Runtime Library Exception）、mingw-w64 / winpthreads の表記が挙げられています。当時は試験版の `LICENSES/` で原文一式を確認できず、フォークの由来や権利者表記を含めて最終バイナリのビルド材料と照合するところまでは済んでいませんでした。0.7.3 の ZIP に ama_reference.exe はありません。
+- Rust 依存 crate には MIT / Apache-2.0、unicode-ident の Unicode-3.0 等が含まれます。2026 年 11 月に調べた試験版に `LICENSES/rust/` はありませんでした。0.7.3 の ZIP の `LICENSES/rust/` には `Cargo.lock` と原文の取得元の記録を含めて 104 ファイルがあります。
+- 2026 年 11 月の試験版には Microsoft Visual C++ ランタイム（`vcruntime140*.dll`、`msvcp140*.dll`、`concrt140.dll` 等）がありました。Microsoft の再頒布可能コードの条件が適用されます。当時は試験版の `LICENSES/` に条件文書が見当たらず、配布元と版に対応する条件や原文の収録状況は未確認でした。0.7.3 の ZIP には、上記の名前に該当する DLL が 8 ファイルあります。
 
-## 常駐版で追加する部品
+### 常駐版で加わった部品
 
-`packaging/build_release.py` は次のwheelを追加します。下記3件は照合した試験版の31パッケージには含まれていません。版・ライセンス名は棚卸しと組立処理に基づき、原文の最終格納先はzip組立時に確認します。six 1.17.0 は上の一覧に含めています。
+当時の `packaging/build_release.py` は、次の 3 件の wheel を加える構成でした。この 3 件は 2026 年 11 月に照合した試験版の 31 パッケージには含まれていませんでした。版とライセンス名は当時の棚卸しと組立処理の記録に基づきます。下記の原文の格納先は 0.7.3 の ZIP で確認したものです。six 1.17.0 は上の一覧に含まれています。
 
-- cv2-enumerate-cameras 1.4.0: MIT。追加wheelの原文と `LICENSES/cv2_enumerate_cameras-1.4.0/` の収録を確認。
-- pystray 0.19.5: LGPL-3.0。追加wheelの `COPYING.LGPL` と関連原文、著作権表示、対応するソースの入手方法を明示する必要があります。純Pythonの独立パッケージとして `python/Lib/site-packages/pystray/` に置かれ、利用者が差し替えられる構成です。最終zipで差し替えと完全性検査の扱いを確認してください。
-- websocket-client 1.8.0: Apache-2.0。追加wheelの原文と `LICENSES/websocket_client-1.8.0/` の収録を確認。
+- cv2-enumerate-cameras 1.4.0: MIT。0.7.3 の ZIP では、追加 wheel の原文は `LICENSES/cv2_enumerate_cameras-1.4.0/` にあります。
+- pystray 0.19.5: LGPL-3.0。0.7.3 の ZIP では、`COPYING.LGPL` と関連する原文・著作権表示は `LICENSES/pystray-0.19.5/` にあります。同じ版のソースの入手先と差し替え方法は `LICENSES/PYSTRAY_SOURCE.md` にあります。純 Python の独立したパッケージとして `python/Lib/site-packages/pystray/` に入っています。2026 年 11 月の調査では、利用者が差し替えられる構成で、差し替え時の完全性検査の扱いは未確認でした。
+- websocket-client 1.8.0: Apache-2.0。0.7.3 の ZIP では、追加 wheel の原文は `LICENSES/websocket_client-1.8.0/` にあります。
 
-Inno Setup はインストーラーを作る場合に関係する別の部品です。今回の公開対象はzipですが、setup.exeも作る場合は Inno Setup License の原文と同梱条件を別途確認してください。
+Inno Setup はインストーラーの作成に関係する別の部品です。0.7.3 の配布形式は ZIP で、ファイル一覧に setup.exe はありません。2026 年 11 月の調査では、Inno Setup License の原文と同梱条件はインストーラーを作る場合の確認項目でした。
 
-### 専用の設定窓（2026-11-02、常駐版の設定窓）
+#### 専用の設定窓（2026-11-02、常駐版の設定窓）
 
-`distribution_app_window` 用に以下の8パッケージを固定版で取得します。typing_extensions は既存部品と共通です。2026-11-02にwheelと原文を確認しました。`build_release.py` はwheelを展開して原文を `LICENSES/` へ集め、不足する原文を `packaging/licenses/app_window/` から補います。実際の最終配布物の組み立ては別途確認してください。
+`distribution_app_window` 用の部品は、以下の固定版 8 パッケージでした。typing_extensions は既存部品と共通です。2026-11-02 に wheel と原文を確認しました。当時の `build_release.py` は、wheel を展開して `LICENSES/` に原文を集め、不足する原文を `packaging/licenses/app_window/` から補う構成でした。0.7.3 の ZIP には、下記の格納先に原文があります。
 
 - pywebview 6.1: BSD-3-Clause。`LICENSES/pywebview-6.1/LICENSE`。
 - bottle 0.13.4: MIT。`LICENSES/bottle-0.13.4/LICENSE`。
 - pythonnet 3.2.1: MIT。`LICENSES/pythonnet-3.2.1/LICENSE`。
 - clr_loader 0.3.1: MIT。`LICENSES/clr_loader-0.3.1/LICENSE`。
-- cffi 2.1.1: MIT-0。`LICENSES/cffi-2.1.1/LICENSE`。Windows x64向けのlibffi部分はMIT系の原文を別に持つため、同版sdistのソースヘッダー6件を `LICENSES/cffi-2.1.1/libffi-NOTICES.txt` に保持します。
+- cffi 2.1.1: MIT-0。`LICENSES/cffi-2.1.1/LICENSE`。2026 年 11 月の記録では、Windows x64 向けの libffi 部分には別の MIT 系の原文があり、同版 sdist のソースヘッダー 6 件を `LICENSES/cffi-2.1.1/libffi-NOTICES.txt` にまとめていました。このファイルは 0.7.3 の ZIP にもあります。
 - pycparser 3.12: BSD-3-Clause。`LICENSES/pycparser-3.12/LICENSE`。
 - typing_extensions 4.16.0: PSF-2.0。`LICENSES/typing_extensions-4.16.0/LICENSE`（上記と共通）。
-- proxy_tools 0.1.0: ソースにBSDと記載され、上流の `LICENSE.txt` は2条項BSDの原文です。パッケージmetadataのMIT表記とは異なるため、原文を保持します。`LICENSES/proxy_tools-0.1.0/LICENSE.txt`。wheelが公開されていないため、固定版のsdistから純Python wheelを作ります。
+- proxy_tools 0.1.0: ソースにBSDと記載され、上流の `LICENSE.txt` は2条項BSDの原文です。パッケージ metadata の MIT 表記とは異なります。0.7.3 の ZIP にある原文は `LICENSES/proxy_tools-0.1.0/LICENSE.txt` です。2026 年 11 月の調査では公開されている wheel がなく、固定版の sdist から純 Python の wheel を作る構成でした。
 
-pywebviewのwheelには Microsoft.Web.WebView2 SDK 1.0.2957.106 の Core/WinForms DLLと3アーキテクチャのWebView2Loader.dllが入っています。5ファイルとも同版の公式NuGetパッケージ内のバイナリとSHA-256が一致しました。SDKのBSD-3-Clause原文と第三者通知を `LICENSES/Microsoft.Web.WebView2-1.0.2957.106/LICENSE.txt`、`NOTICE.txt` に収録します。取得元とSHA-256は `packaging/licenses/app_window/README.md` に記録しています。
+2026 年 11 月に確認した pywebview の wheel には、Microsoft.Web.WebView2 SDK 1.0.2957.106 の Core/WinForms DLL と 3 アーキテクチャの WebView2Loader.dll が入っていました。5 ファイルとも同版の公式 NuGet パッケージ内のバイナリと SHA-256 が一致しました。0.7.3 の ZIP では、SDK の BSD-3-Clause 原文と第三者通知は `LICENSES/Microsoft.Web.WebView2-1.0.2957.106/LICENSE.txt` と `NOTICE.txt` にあります。取得元と SHA-256 は `packaging/licenses/app_window/README.md` に記録しています。
 
-WebView2 Runtime自体と.NET Frameworkはこの追加wheel群には含まれません。Windowsに導入済みのものを使い、利用できない場合は通常のブラウザへ戻ります。Runtimeを別途再頒布する場合の条件は、上記SDKのライセンスと分けて確認してください。
+2026 年 11 月に確認した追加 wheel 群には、WebView2 Runtime 自体と .NET Framework は含まれていませんでした。当時の構成は、Windows に導入済みのものを使い、利用できない場合は通常のブラウザに戻るものでした。当時の調査では SDK のライセンスを確認しており、Runtime を別途再頒布する場合の条件は未確認でした。
 
-## 画像・フォントなど
+### 画像・フォントなど
 
 ゲーム認識用の切り抜きテンプレートはゲーム権利者の素材で、コードの MIT の対象ではありません。得点の数字・勝敗のロゴ・×の印・全消しのテロップを同梱する方針です。ゲーム全体の画面切り出し・検証用画像を公開リポジトリや配布物に入れる方針ではありません。本ソフトは非公式です。
 
-独自のマスコット (ゼウスくん)・ロゴの画像は、著作者 diopuyo の決定 (2026-11-02) により、コードと同じ MIT License (ルートの LICENSE) で公開します。次の2つのWebフォントを同梱しています。各字体の SIL Open Font License 1.1 原文を同じフォルダに保持します。
+独自のマスコット（ゼウスくん）とロゴの画像の著作者は diopuyo です。2026-11-02 の記録では、これらの画像にはコードと同じ MIT License（ルートの LICENSE）が適用されます。0.7.3 の ZIP には、次の 2 つの Web フォントと、各字体の SIL Open Font License 1.1 の原文が同じフォルダに入っています。
 
 - Dela Gothic One: `app/src/phase_j/fonts/DelaGothicOne-Regular.woff2`、原文 `DelaGothicOne-Regular-OFL.txt`。
 - Noto Sans JP: `app/src/phase_j/fonts/NotoSansJP.woff2`、原文 `NotoSansJP-OFL.txt`。
 
 元ファイルと変換元の記録はソースの `src/phase_j/fonts/README.md` にあります。
 
-## 正式ZIPの確認状況
+### 0.6.1 ZIP の照合結果
 
-旧試験版で未確認だった項目の一覧は、この節と次の組立記録へ整理しました。0.6.1 の基点ZIPでは、ライセンス183ファイル中183ファイルが比較対象と一致しています。字体2つと対応OFL原文2つも同梱されています。以下の旧試験版についての記述は当時の棚卸し記録です。収録後の格納先・由来は次節を参照してください。今後組み立てるZIPも、実物とこの一覧を照合してください。
+0.6.1 の照合に使った ZIP では、ライセンス 183 ファイル中 183 ファイルが比較対象と一致しました。フォント 2 つと対応する OFL 原文 2 つも同梱されていました。
 
-## 11/2 リリース候補の組立追補（仮モデル）
+### 旧版の収録内容（11/2）
 
-C2 は既存の3 seed ensemble、EX は区切りの版（milestone 150）の3 seed ensemble（s1003/s1004/s1005）を収録する。モデル表記は c2ens3-exm150s3。C2 uses the existing three-seed ensemble; EX uses the milestone-150 three-seed ensemble. 参照ama_reference.exeは除外し、共用PythonはRustの下回りとして保持する（PC1 22:5x判断）。nativeのSHAはd631e3d40cb493eeaf1ad58ce97f5e2d0db2a8823407d5f00617cd15744c136f。ソース7d19831b・Rust 1.97.1・同じ機能フラグを使い、ビルドパスの文字列だけを再対応した。旧版との指紋9項目・乱数200盤面・見本40盤面の評価結果一致を確認した。
+11/2 の記録では、C2 に既存の 3 シードのアンサンブル、EX に区切りの版（milestone 150）の 3 シードのアンサンブル（s1003/s1004/s1005）が使われていました。参照用の ama_reference.exe は収録せず、Rust の処理に使う共用 Python は収録しました。ネイティブ部品の SHA は d631e3d40cb493eeaf1ad58ce97f5e2d0db2a8823407d5f00617cd15744c136f です。ソース 7d19831b、Rust 1.97.1、同じ機能フラグを使い、ビルドパスの文字列だけを調整しました。旧版との照合では、指紋 9 項目が一致し、乱数で作った 200 盤面と見本 40 盤面の評価結果も一致しました。
 
-NumPyのlicenses以下を同じ相対ディレクトリでLICENSES/numpy-2.4.4へ収録する。実物は17ファイルで、以前の16件という数え方ではdragon4_LICENSE.txtが名前の先頭一致から漏れていた。今回その1件も含める。ONNX Runtimeの原文2件は元の場所を保持しLICENSES/onnxruntimeへも収録する。
+11/2 の記録では、NumPy の原文は 17 ファイルでした。以前の 16 件という集計では、名前の先頭一致で数えたため dragon4_LICENSE.txt の 1 件が漏れていました。0.7.3 の ZIP には、このファイルを含む 17 ファイルが元と同じ相対パスで `LICENSES/numpy-2.4.4` に入っています。ONNX Runtime の原文 2 件は、パッケージ本体と `LICENSES/onnxruntime` の両方にあります。
 
-pystrayのCOPYINGとCOPYING.LGPLをそのまま収録し、LICENSES/PYSTRAY_SOURCE.mdに同版ソースの入手先と差し替え方法を記載する。追加wheelの原文と、窓の補足原文も収録する。
+0.7.3 の ZIP には、pystray の `COPYING` と `COPYING.LGPL`、同版ソースの入手先と差し替え方法を記録した `LICENSES/PYSTRAY_SOURCE.md` があります。常駐版に加わった wheel の原文と、設定窓のために補った原文も入っています。
 
-Rustの原文は上記ビルド元のCargo.lockにあるregistry由来51パッケージに対して102ファイルをLICENSES/rustへ収録する。Cargo.lockはリンクされる部品以外も含みうるため、全51部品がバイナリにリンクされているという意味ではない。由来コード4原文はLICENSES/puyo_coreに収録する。
+11/2 の記録では、そのビルドの Cargo.lock にある registry 由来の 51 パッケージに対し、原文 102 ファイルを `LICENSES/rust` に集めました。Cargo.lock にはリンクされない部品も含まれうるため、この 51 部品は原文を集めた範囲を表します。0.7.3 の ZIP でも `LICENSES/rust` の 51 パッケージのフォルダに 102 ファイルがあり、`LICENSES/puyo_core` に由来コードの原文 4 ファイルがあります。
 
-flatbuffersは同梱25.12.19、原文は上流v25.9.23のLICENSE (Apache-2.0)。版によらない原文としてPC1が11/2に採用を承認した（取得元とSHAはLICENSES/SOURCES.json）。Microsoft VCランタイムはSystem32から取り出したDLLを同梱せず、Python自身とwheelが持つ分だけ保持する。不足時は起動前検査の案内とREADMEに従い、Microsoft公式のX64再頒布可能パッケージを導入する。旧試験版の未確認事項は上の「正式ZIPの確認状況」へ整理しています。
+flatbuffers の同梱版は 25.12.19 です。11/2 の記録にある上流 v25.9.23 の LICENSE（Apache-2.0）を、0.7.3 の ZIP に収録しています。取得元と SHA は `LICENSES/SOURCES.json` にあります。2026 年 11 月の記録では、Microsoft VC ランタイムの DLL は Python と wheel に含まれる分を収録し、System32 から取り出した分は収録していませんでした。不足時に使う Microsoft 公式の X64 再頒布可能パッケージは、当時の起動前検査と README に案内されていました。
 
-## 上流バイナリに含まれる公開ビルドパス（2026-11-03）
+### 上流バイナリに含まれる公開ビルドパス（2026-11-03）
 
 上流の配布物にもともと含まれる作者・CIのパスは、そのまま保持しています。該当バイナリを書き換えたり再ビルドしたりしていません。PythonのBarneyは説明文の例です。以下の件数はASCII文字列の出現数です。
 
@@ -181,7 +220,7 @@ flatbuffersは同梱25.12.19、原文は上流v25.9.23のLICENSE (Apache-2.0)。
 - `python/python312.dll` — 2件: `C:/Users/Barney')`
 
 
-### 配布版の映像入力と FFmpeg
+#### 配布版の映像入力と FFmpeg
 
 Windows 配布版は OBS 仮想カメラを DirectShow で読み取ります。
 OpenCV の FFmpeg プラグイン DLL は、動画ファイル入力を配布版に持たせない方針と

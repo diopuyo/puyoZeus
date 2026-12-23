@@ -26,9 +26,9 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeviceSession:
     classifier = SimpleNamespace(_hsv=hsv, predict_proba_and_hsv_grid=Mock(return_value=(None, None)))
     pipe = SimpleNamespace(reset=Mock(), update=Mock(), _online_hsv=None,
                            _reader=SimpleNamespace(_classifier=classifier))
-    result = SimpleNamespace(is_match_active=True,
-        p1=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board()),
-        p2=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board()))
+    result = SimpleNamespace(is_match_active=True, match_end_locked=False,
+        p1=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board(), score=0),
+        p2=SimpleNamespace(state=SimpleNamespace(name='STABLE'), confirmed_board=Board(), score=0))
     pipe.update.return_value = result
     instance = DeviceSession(pipe, tmp_path / 'input.json', 1, Queue())
     instance.switch(DeviceConfig('OBS', 0, fast_first_judgment=True))

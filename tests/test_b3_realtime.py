@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from src.b3_realtime import QueueObservation, RealtimeRows
-from src.b3_rows import generate_rows, _inside_match
+from src.b3_rows import TRIGGER_BITS, generate_rows, _inside_match
 from src.b3_source import iter_frames, load_events, load_lean, obs_game_ranges, winners_by_overlap
 from src.b3_timing import TimingTable
 from tests.b3_synth import build_record
@@ -20,6 +20,23 @@ def test_parity_can_disable_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     engine = RealtimeRows(TimingTable(), measure_timing=False)
     engine.update(next(iter_frames(build_record(tmp_path))))
     assert engine.feature_ms == 0.0
+
+
+def test_refresh_only_advances_periodic_trigger() -> None:
+    earlier_sec = .46
+    for seconds in (None, earlier_sec):
+        engine = RealtimeRows(TimingTable(), refresh_sec=seconds)
+        engine.state.sides[0].board = np.zeros((13, 6), dtype=np.uint8)
+        engine.last_t = 0.
+        engine.state.t = earlier_sec
+        assert engine._ready(True) is (seconds is not None)
+        assert engine.trigger == (0 if seconds is None else TRIGGER_BITS['heartbeat'])
+
+        engine.trigger = 0
+        engine.state.t += .01
+        engine.boundary = True
+        assert engine._ready(True)
+        assert engine.trigger & TRIGGER_BITS['boundary']
 
 
 def test_stream_equals_training(tmp_path: Path) -> None:

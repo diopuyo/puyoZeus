@@ -94,6 +94,10 @@ window.DistributionStatus=(state,language='ja')=>{
   if(state.error) return value('error','起動・実行エラー','Startup or runtime error',
     '入力を確認してください。実行中ならトレイの「終了」で停止して開き直してください。続く場合は「表示設定・ログを送る」で記録を確認できます。',
     'Check input. If the app is running, quit and reopen it. If this continues, review the report in Display settings / Send logs.');
+  if(d.input?.obs_source_diagnosis?.length) {
+    const [ja,english]=d.input.message.split(' / ');
+    return value('attention','入力の設定を確認','Check input settings',ja,english||ja);
+  }
   if(d.input_waiting) {
     const parts=(d.input?.message||'試合が映るのを待っています / Waiting for a match to appear').split(' / ');
     return value('waiting','試合待ち','Waiting for a match',parts[0],parts[1]||parts[0]);

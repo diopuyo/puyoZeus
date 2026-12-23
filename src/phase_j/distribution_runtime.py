@@ -93,6 +93,9 @@ class DistributionRuntime:
         self.update_checked = False
         from .distribution_assist import Assist, enabled
         self.assist = Assist(self) if enabled() else None
+        from . import distribution_obs_diagnosis
+        self.obs_source_diagnosis = (distribution_obs_diagnosis.ObsSourceDiagnosis(self)
+                                     if distribution_obs_diagnosis.enabled() else None)
         if configuration_error:
             self.record_failure('configuration_error', configuration_error)
 
@@ -220,6 +223,8 @@ class DistributionRuntime:
         elif preview_stopped:
             from .distribution_input import MESSAGES
             probe = dict(probe, reason='obs_stopped', message=MESSAGES['obs_stopped'])
+        elif self.obs_source_diagnosis:
+            probe = self.obs_source_diagnosis.decorate(probe)
         assist = getattr(self, 'assist', None)
         return dict(**({'assist': assist.view} if assist and assist.view else {}), scanning=self.scanning or self.input_waiting, input=probe,
             restarting=self.restarting,

@@ -203,8 +203,10 @@ class DeviceSession:
             self.emit(self.warmup.status(phase) if self.warmup else dict(phase=phase, progress=0))
             return
         if self._chain_regen is not None:
+            locked = self._chain_regen._border_enabled and self._end_locked()
             self._chain_regen.observe_hold(self.pipe, self._input_diagnostics,
-                                           getattr(source, 'chain_regen_sample', None))
+                                           getattr(source, 'chain_regen_sample', None),
+                                           phase=phase, match_end_locked=locked)
         counter = getattr(self.pipe, '_settled_tsumo', None)
         if counter is not None:
             counter.hold()
@@ -350,7 +352,7 @@ class DeviceSession:
             if self._tsumo_resume is not None:
                 self._tsumo_resume.hold(phase, self._input_diagnostics, resetting=True)
             if self._chain_regen is not None:
-                self._chain_regen.hold(self.pipe, self._input_diagnostics)
+                self._chain_regen.hold(self.pipe, self._input_diagnostics, same_scene=not advance_epoch)
             self.pipe.reset()
             self._forget_match()
             self._recheck = None
@@ -408,7 +410,11 @@ class DeviceSession:
         self._held = False
         alignment, tracking = self._set_input_offsets(image, stamp)
         self.restore_calibration_metadata()
-        result = self.pipe.update(index, stamp, image)
+        absolute = getattr(tracking, 'absolute', None)
+        if absolute is not None and absolute.confirmed_at is not None and absolute.transform[0] != 1.:
+            result = self.pipe.update(index, stamp, image, scaled_input=True)
+        else:
+            result = self.pipe.update(index, stamp, image)
         if self.result_observation is not None:
             self.result_observation.update(image, stamp, getattr(self.pipe, '_match_end_detector', None))
         if tracking is not None and alignment is not None and not tracking.ocr_offsets:

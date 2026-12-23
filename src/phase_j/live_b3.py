@@ -13,9 +13,11 @@ from typing import Any
 from src.b3_contents import contents_from_row
 from src.b3_live_display import B3Display
 from src.b3_realtime import RealtimeRows
+from src.b3_rows import HEARTBEAT_SEC
 from src.b3_timing import TimingTable
 from src.b3_train_model import load_model
-from src.production_config import DISPLAY_FAST_EMA_DEFAULT, LIVE_B3_KEEP_GAME_IDX_ENV, RELEASE_LIVE_ENV_DEFAULTS
+from src.production_config import (DISPLAY_FAST_EMA_DEFAULT, LIVE_B3_KEEP_GAME_IDX_ENV,
+                                   RELEASE_LIVE_ENV_DEFAULTS, live_b3_refresh_sec, prefire_layer_enabled)
 
 ENV_ENABLED = 'PUYO_B3_JUDGMENT'
 DEFAULT_MODEL = Path('models/b3/model.joblib')
@@ -149,6 +151,8 @@ def capture(pipe: Any, result: Any, frame: Any, counts: tuple[int | None, int | 
     if all(event is not None for event in pair):
         options['placements'] = pair
     row, events = owner._b3_capture.update(result, frame.image, frame.index, frame.media_sec, counts, **options)
+    if prefire_layer_enabled():
+        row['_prefire_next'] = tuple((side.next_pair, side.dnext_pair) for side in (result.p1, result.p2))
     if os.environ.get('PUYO_RECORD_SCORE_SOURCE') == '1':
         from src.score_observation_source import from_frame
         readings = getattr(owner, '_live_raw_scores', None)
@@ -253,7 +257,8 @@ class LiveB3:
 
     def __init__(self, model: Path, table: Path, output: Path,
                  async_enabled: bool = False, completion_driven: bool = False,
-                 fast_ema: bool = DISPLAY_FAST_EMA_DEFAULT, trial_helpers: bool = True) -> None:
+                 fast_ema: bool = DISPLAY_FAST_EMA_DEFAULT, trial_helpers: bool = True,
+                 realtime: bool = False) -> None:
         from src.b3_column_spec import COLUMN_NAMES
         if os.environ.get('PUYO_B3_M3') == '1':
             from src.b3_column_spec import build_column_specs
@@ -272,7 +277,8 @@ class LiveB3:
             if c2_enabled():   # 予告アイコンの列が残っている / 正味の列が無いモデルは C2 として使わない
                 check_c2_model(self.model)
         self.table = TimingTable.from_json(table.read_text(encoding='utf-8'))
-        self.rows = RealtimeRows(self.table)
+        self.refresh_sec = live_b3_refresh_sec(HEARTBEAT_SEC) if realtime else None
+        self.rows = self._new_rows()
         self.fast_ema = fast_ema
         self.display = self._new_display()
         self.epoch: Any = None
@@ -292,7 +298,8 @@ class LiveB3:
             if async_enabled:
                 from src.b3_async import AsyncB3
                 self.async_engine = AsyncB3(model, self.table, output=output,
-                                           include_rows=self.time_gate is not None)
+                                           include_rows=self.time_gate is not None,
+                                           refresh_sec=getattr(self, 'refresh_sec', None))
             from .live_obs_audit import open_audit
             self.audit = open_audit(output / 'b3_updates.jsonl')
             self.state_audit = None if async_enabled else open_audit(output / 'b3_state_timing.jsonl')
@@ -353,6 +360,8 @@ class LiveB3:
                 value.update(trial_model='M3',feature_columns=295,ledger_flags=flags)
         if getattr(self, 'live24h', None) is not None:
             self.live24h.record_config(value)
+        if getattr(self, 'refresh_sec', None) is not None:
+            value['refresh_sec'] = self.refresh_sec
         (output / 'b3_config.json').write_text(json.dumps(value,indent=2),encoding='utf-8')
 
     def _record_ensemble(self, value: dict) -> None:
@@ -365,13 +374,20 @@ class LiveB3:
         """試合・採用開始・入力世代のリセットでも明示設定を維持する。"""
         return B3Display(fast_ema=getattr(self, 'fast_ema', DISPLAY_FAST_EMA_DEFAULT))
 
+    def _new_rows(self) -> RealtimeRows:
+        """入力の世代が変わっても開始時に選んだ更新間隔を使う。"""
+        refresh_sec = getattr(self, 'refresh_sec', None)
+        if refresh_sec is None:
+            return RealtimeRows(self.table)
+        return RealtimeRows(self.table, refresh_sec=refresh_sec)
+
     def _prepare_frame(self, frame: dict, epoch: Any) -> None:
         """従来と同じ順に世代・表示の境界を進める。"""
         source = frame.get('continuity_source')
         previous_source = getattr(self, '_continuity_source', None)
         if epoch != self.epoch or source != previous_source:
             previous = self.rows.state if source and source == previous_source else None
-            self.rows, self.display = RealtimeRows(self.table), self._new_display()
+            self.rows, self.display = self._new_rows(), self._new_display()
             if source:
                 self.rows.state.continuous_ledger = True
                 if previous is not None and previous.game_idx == frame['game_idx']:
@@ -535,7 +551,8 @@ class LiveB3:
             **costs, state_wait_ms=result['state_wait_ms'], compute_wait_ms=result['compute_wait_ms'],
             result_wait_ms=result_wait, wait_ms=result['state_wait_ms']+result['compute_wait_ms']+result_wait,
             raw_probability=result['raw_probability'], captured_at=result['captured_at'],
-            completed_at=result['completed_at'], error=result['error'], accepted=valid))+'\n')
+            completed_at=result['completed_at'], error=result['error'], accepted=valid,
+            **result.get('prefire', {})))+'\n')
 
     def _predict_24h(self, result: dict) -> dict:
         """C2の生値を計算せず、選択したモデルの失敗も既存の記録口へ返す。"""
@@ -545,6 +562,9 @@ class LiveB3:
         value = dict(result)
         try:
             value['raw_probability'] = self.live24h.predict(result)
+            prefire = getattr(self.live24h, 'last_prefire', None)
+            if prefire is not None:
+                value['prefire'] = prefire
         except Exception as exc:
             value['error'] = f'{type(exc).__name__}: {exc}'
         completed = perf_counter()

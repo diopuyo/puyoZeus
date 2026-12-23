@@ -99,6 +99,8 @@ def run_application(runtime: DistributionRuntime, options: argparse.Namespace) -
     tray = start_tray(runtime, stop, window.open)
     if getattr(runtime, 'assist', None):
         threading.Thread(target=runtime.assist.run, daemon=True).start()
+    if getattr(runtime, 'obs_source_diagnosis', None):
+        threading.Thread(target=runtime.obs_source_diagnosis.run, daemon=True).start()
     worker = threading.Thread(target=serve_application, args=(server, window, runtime, deadline), daemon=True)
     worker.start()
     from .distribution_update import acknowledge_start, start_stage_cleanup

@@ -141,7 +141,8 @@ function renderInputAssist(view,en) {
 window.renderDistributionUX=state=>{
   if(!state||!get('input-device')) return;
   const d=state.diagnostics||{},en=document.documentElement.lang==='en';
-  const attention=d.assist?.faults.length||state.error||['overlay_feedback','obs_stopped','frozen'].includes(d.calibration)||['feedback','wrong_size','obs_stopped'].includes(d.input?.reason);
+  const diagnosis=d.input?.obs_source_diagnosis?.[0];
+  const attention=diagnosis||d.assist?.faults.length||state.error||['overlay_feedback','obs_stopped','frozen'].includes(d.calibration)||['feedback','wrong_size','obs_stopped'].includes(d.input?.reason);
   const playing=state.running&&d.calibration==='ready'&&!['between_matches','no_puyo'].includes(d.match_phase);
   renderInputAssist(d.assist,en);
   renderPortConflict(state,en);
@@ -154,7 +155,7 @@ window.renderDistributionUX=state=>{
     playing:en?'Watching the game video.':'ゲームの映像を見ています。',
     waiting:d.restarting?(en?'Restarting analysis':'解析を再開しています'):localMessage(d.input_waiting&&d.input?.reason!=='ready'&&d.input?.message||'試合が映るのを待っています / Waiting for a match to appear'),
     stopped:en?'When ready, press Start analysis.':'準備ができたら「解析を始める」を押してください。'};
-  get('app-notice').textContent=d.assist?.headline?.[en?1:0]||messages[key];
+  get('app-notice').textContent=localMessage(diagnosis?.message)||d.assist?.headline?.[en?1:0]||messages[key];
   renderStreamSteps(state,key);
   refreshObsStatus(state);
   const locationNotice=get('location-notice');locationNotice.hidden=!d.onedrive;

@@ -214,6 +214,11 @@ function renderIdleSnapshot(data) {
   latestSnapshot=data;
   el('idle-card').hidden=true;
   const display=data.display||{};
+  if(display.obs_source_notice) {
+    const [ja,en]=display.obs_source_notice.split(' / ');
+    unavailable(document.documentElement.lang==='en'?(en||ja):ja);
+    return true;
+  }
   if(!overlayOptions.idle_display||!idleSnapshot(data)) {
     if(previousResult && display.match_phase==='playing' && (!display.input_status||display.input_status==='ready')) {
       const key=JSON.stringify([data.identity?.session_id,data.identity?.match_id]);

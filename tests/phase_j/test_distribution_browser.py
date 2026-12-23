@@ -157,8 +157,8 @@ def assert_dynamic_language_messages(page: Page, url: str) -> None:
         select_language(page, language)
         english = language == 'en'
         expect(page.locator('#report-local-notice')).to_have_text(
-            'The destination is being prepared. Reviewed reports are saved locally (logs/reports).'
-            if english else '送信先を準備中です。確認した内容は手元 (logs/reports) に保存します')
+            'Confirmed reports are only saved locally (logs/reports).'
+            if english else '確認した報告は手元 (logs/reports) に保存するだけです')
         expect(page.locator('#log-status')).to_have_text(
             'Saved locally (logs/reports).' if english else '手元 (logs/reports) に保存しました')
         expect(page.locator('#input-reason')).to_have_text('Input checked' if english else '入力を確認しました')
@@ -316,6 +316,38 @@ def test_settings_wait_message_and_stop(browser: Browser, distribution: tuple, m
     runtime.start_thread.join(3)
     assert not runtime.input_waiting and runtime.child is None
     page.close()
+
+
+@pytest.mark.parametrize('language', ['ja', 'en'])
+def test_obs_source_diagnosis_in_existing_status(browser: Browser, distribution: tuple,
+                                                 monkeypatch: pytest.MonkeyPatch, language: str) -> None:
+    from src.phase_j import distribution_obs_diagnosis as obs
+
+    runtime, url = distribution
+    runtime.settings.update(obs_enabled=True, obs_password='')
+    runtime.input_waiting = True
+    runtime.input_probe = dict(reason='not_game')
+    primary = obs.MESSAGES['missing_device'].format(source='映像キャプチャデバイス 2')
+    detail = obs.MESSAGES['duplicate_device'].format(
+        names_ja='「映像キャプチャデバイス」、「映像キャプチャデバイス 2」',
+        names_en='“映像キャプチャデバイス”, “映像キャプチャデバイス 2”')
+    findings = (obs.Finding('missing_device', primary), obs.Finding('duplicate_device', detail))
+    monkeypatch.setattr(obs, 'diagnose', lambda port, password, *, blank_history=None: findings)
+    runtime.obs_source_diagnosis = worker = obs.ObsSourceDiagnosis(runtime)
+    worker.tick(0)
+    worker.tick(3)
+    page = browser.new_page(viewport=dict(width=1100, height=800))
+    try:
+        page.goto(url + '/settings?language=' + language)
+        select_language(page, language)
+        expected = primary.split(' / ')[language == 'en']
+        expect(page.locator('#app-notice')).to_have_text(expected)
+        expect(page.locator('#input-reason')).to_have_text(expected)
+        expect(page.locator('#live-diagnostics')).to_contain_text(detail.split(' / ')[language == 'en'])
+        page.goto(url + '/?language=' + language)
+        expect(page.locator('#state')).to_have_text(expected)
+    finally:
+        page.close()
 
 
 def select_language(page: Page, language: str) -> None:

@@ -14,8 +14,8 @@ from .live_ex_delay import DelayedAsyncEx
 from .live_ex_hold import HOLD_SEC
 from .live_xc_fill_frac import XC_FILL_FRAC_COLUMNS, fill_fractions
 from src.b3_counter_x2d import CounterForecast, FC_COLUMNS, RETD_COLUMNS, RETD_MISSING, RetDResult, X2D_COLUMNS
-from src.production_config import counter_x2d_cols_enabled
-from src.prob_temperature import TRANSFORM_PATH, apply_temperature, load_temperature
+from src.production_config import counter_x2d_cols_enabled, prefire_layer_enabled
+from src.prob_temperature import TRANSFORM_PATH, V2_ENSEMBLE_SHA256, apply_temperature, load_temperature
 from src.counter_fire_shift import CounterFireShift, load_shift
 from src.midgame_board_layer import load_layer
 from src.midgame_board_wrapper import MidgameBoardLayer, apply_midgame
@@ -41,6 +41,14 @@ class Live24h:
         self.midgame_board_layer = MidgameBoardLayer(load_layer(enabled=midgame_board_layer_enabled))
         if self.midgame_board_layer.model is not None and self.temperature is None:
             raise ValueError('中盤補正には24層温度較正を有効にしてください')
+        self.prefire_layer = None
+        self.last_prefire: dict | None = None
+        if self.ama and prefire_layer_enabled():
+            if (self.temperature is None or getattr(manifest, 'sha256', None) != V2_ENSEMBLE_SHA256
+                    or self.counter_fire_shift.model is not None):
+                raise ValueError('L2H_live には 0.7.2 の X2D と温度較正が必要です')
+            from src.prefire_layer import PrefireLayer
+            self.prefire_layer = PrefireLayer()
         self.clock, self.worker = clock, None
         from .live_ex_arrival_hold import create as create_arrival_hold
         self.arrival_hold = create_arrival_hold(self.ama)
@@ -253,6 +261,16 @@ class Live24h:
             probability = self.counter_fire_shift.apply(
                 probability, result['t_sec'], dict(result['row'], **values))
         probability = apply_midgame(self, probability, result, values)
+        return self._publish_prediction(result, values, signature, reason, probability, started)
+
+    def _publish_prediction(self, result: dict, values: dict, signature: Any,
+                            reason: str, probability: float, started: float) -> float:
+        layer = getattr(self, 'prefire_layer', None)
+        audit = {}
+        if layer is not None:
+            learning = self._learning_values(result['row'], values)
+            probability, audit = layer.predict(probability, result['row'], learning)
+            self.last_prefire = audit
         # 表示だけの保ち (既定 OFF)。記録の raw_probability と入力の列は推論のまま。
         from .live_ex_arrival_hold import project_prediction
         from .live_ex_xc_same_time import ex_signature as used_signature
@@ -264,10 +282,11 @@ class Live24h:
                          ex_request=signature, ex_inference_ms=(self.clock()-started)*MS)
         if values.get('_light_scenarios'):
             self.last['light_posterior'] = self.light_audit
-        learning = self._learning_values(result['row'], values)
+        if layer is None:
+            learning = self._learning_values(result['row'], values)
         self.write(dict(kind='prediction', frame=result['frame'], t_sec=result['t_sec'],
                         raw_probability=probability, learning=learning,
-                        **self.selection_audit, **self.last, **hold_audit))
+                        **self.selection_audit, **self.last, **hold_audit, **audit))
         self.flush_events()
         return shown
 
@@ -301,6 +320,8 @@ class Live24h:
 
     def record_config(self, value: dict) -> None:
         """実際に推論するモデルと、特徴だけを作る旧モデルを記録で区別する。"""
+        if getattr(self, 'prefire_layer', None) is not None:
+            value['prefire_layer'] = dict(enabled=True, model_sha256=self.prefire_layer.model_sha256)
         value['live24h'] = dict(ama=self.ama, model_source=self.last['model_source'],
                                 logical_delay_ms=self.settings.get('logical_delay_ms'),
                                 work_limit=self.settings.get('work_limit'), hold_sec=HOLD_SEC)

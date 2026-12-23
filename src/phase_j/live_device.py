@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterator
 import cv2
 import numpy as np
 from src.production_config import (FAST_FIRST_JUDGMENT_DEFAULT, LIVE_REBASE_SCENE_AFTER_LOSS_ENV,
-                                   LIVE_VERIFY_ASYNC_DEFAULT)
+                                   LIVE_SCENE_ABSOLUTE_ENV, LIVE_VERIFY_ASYNC_DEFAULT)
 from src.live_speed_c import enabled as c_enabled
 
 from .dshow_color import (COLOR_CORRECTION_MODES, DEFAULT_COLOR_CORRECTION, correct_601_as_709,
@@ -22,7 +22,7 @@ from .live_input_guard import FrameContinuity
 from .live_frozen_input import FrozenInput
 from .live_assist_signal import DIRECTORY_ENV, InputSignal, REOPEN_LIMIT
 from . import live_stage_timing as timing
-from .live_border_grace import wrap_verifier, verify_screen
+from .live_border_grace import BORDER_EDGE_POSITION_CONFIRMED, UnconfirmedBorderPosition, wrap_verifier, verify_screen
 from .live_screen_errors import check_screen
 from . import live_verify_reasons as reasons
 from . import live_verify_split as split
@@ -102,16 +102,18 @@ class PuyoScreenVerifier:
     _allow_single_score = False
     _recover_shifted_score = False
     failure: split.VerifyFailure | None = None
+    _formula_edge = False
 
     def __init__(self, relaxed: bool = False, check_feedback: bool = True, *,
-                 allow_entry_alignment: bool = True) -> None:
+                 allow_entry_alignment: bool = True, allow_formula_edge: bool = True) -> None:
         from src.board_grid_detector import BoardGridDetector
         from src.image_reader import DEFAULT_P1_REGION, DEFAULT_P2_REGION
         from src.score_ocr import ScoreOcr
         self.grid = BoardGridDetector()
         self.score = ScoreOcr.load_default()
         self.score.allow_score_retry = False
-        from src.production_config import LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT
+        from src.production_config import (LIVE_BORDER_FORMULA_EDGE_ENV, LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT,
+                                           RELEASE_LIVE_ENV_DEFAULTS)
         if allow_entry_alignment and os.getenv(
                 'PUYO_LIVE_ENTRY_SCORE_ALIGNMENT', str(int(LIVE_ENTRY_SCORE_ALIGNMENT_DEFAULT))) == '1':
             from .live_entry_score_alignment import EntryScoreAlignment
@@ -119,10 +121,12 @@ class PuyoScreenVerifier:
         self.regions = (DEFAULT_P1_REGION, DEFAULT_P2_REGION)
         self.relaxed = relaxed
         self._allow_single_score = relaxed and os.getenv('PUYO_LIVE_SINGLE_SCORE_WITH_BOARDS', '0') == '1'
-        from .live_chain_regen import enabled as chain_regen_enabled
+        from .live_chain_regen import border_enabled, enabled as chain_regen_enabled
         self._recover_shifted_score = relaxed and allow_entry_alignment and chain_regen_enabled()
         self.check_feedback = check_feedback
-        self._record_failure = split.enabled() or result_animation_enabled()
+        self._formula_edge = allow_formula_edge and os.getenv(
+            LIVE_BORDER_FORMULA_EDGE_ENV, RELEASE_LIVE_ENV_DEFAULTS[LIVE_BORDER_FORMULA_EDGE_ENV]) == '1'
+        self._record_failure = split.enabled() or result_animation_enabled() or border_enabled() or self._formula_edge
 
     def _fail(self, stage: str, side: str = '', failed_edges: int | None = None) -> bool:
         """不合格を返す。ON のときだけ、どの段で落ちたかを残す。"""
@@ -130,18 +134,20 @@ class PuyoScreenVerifier:
             self.failure = split.VerifyFailure(stage, side, failed_edges)
         return False
 
-    def _border_ok(self, crop: np.ndarray, region: Any, side: str) -> bool:
+    def _border_ok(self, crop: np.ndarray, region: Any, side: str,
+                   single_in_range_out: list[bool] | None = None) -> bool:
         """格子が見つからない側の外枠照合。ON のときだけ失敗した辺の数を記録する (OFF は従来と同じ呼び出し)。"""
         if not self._record_failure:
             return frame_border_matches(crop, region.width, region.height, exempt_top=self.relaxed)
         edges: list[int] = []
+        options = {} if single_in_range_out is None else {'single_in_range_out': single_in_range_out}
         matched = frame_border_matches(crop, region.width, region.height,
-                                       exempt_top=self.relaxed, failed_edges_out=edges)
+                                       exempt_top=self.relaxed, failed_edges_out=edges, **options)
         if not matched:
             self._fail(split.STAGE_BORDER, side, edges[0] if edges else None)
         return matched
 
-    def score_ok(self, image: np.ndarray, side: str) -> bool:
+    def score_ok(self, image: np.ndarray, side: str, formula_out: list[bool] | None = None) -> bool:
         """得点欄が読めるか。relaxed 時は掛け算式が有効でも可 (既存 read_formula_side を再利用)。"""
         score = self.score.read_side(image, side)[0]
         if score is not None:
@@ -154,18 +160,25 @@ class PuyoScreenVerifier:
             if value is not None:
                 reasons.side_detail('score', passed=True, ocr_ok=True, value=value, formula_valid=formula)
                 return True
-        if not passed and self._recover_shifted_score and self._shifted_score_ok(image, side):
-            return True
+        if not passed and self._recover_shifted_score:
+            shifted = (self._shifted_score_ok(image, side) if formula_out is None
+                       else self._shifted_score_ok(image, side, formula_out))
+            if shifted:
+                return True
+        if passed and formula_out is not None:
+            formula_out.append(True)
         reasons.side_detail('score', passed=passed, ocr_ok=False, value=None, formula_valid=formula)
         return passed
 
-    def _shifted_score_ok(self, image: np.ndarray, side: str) -> bool:
+    def _shifted_score_ok(self, image: np.ndarray, side: str, formula_out: list[bool] | None = None) -> bool:
         from .live_score_box import nearby_formula, nearby_score
         offset = self.score._region_offsets[side]
         if self._entry_alignment is not None:
             offset = self._entry_alignment.offsets.get(side, offset)
         terms = nearby_formula(self.score, image, side, offset)
         if terms is not None:
+            if formula_out is not None:
+                formula_out.append(True)
             reasons.side_detail('score', passed=True, ocr_ok=False, value=None, formula_valid=True)
             return True
         value = nearby_score(self.score, image, side, offset)
@@ -183,6 +196,8 @@ class PuyoScreenVerifier:
         if self.feedback:
             return self._fail(split.STAGE_FEEDBACK)
         missing_score = False
+        formulas = [] if self._formula_edge and BORDER_EDGE_POSITION_CONFIRMED.get() else None
+        deferred = None
         for side, region in zip(('1P', '2P'), self.regions):
             reasons.select_side(side)
             x, y = region.x-GRID_MARGIN, region.y-GRID_MARGIN
@@ -190,28 +205,46 @@ class PuyoScreenVerifier:
                          x:region.x+region.width+GRID_MARGIN]
             grid = self.grid.detect(crop)
             reasons.side_detail('grid', detected=grid is not None)
-            if not self.score_ok(image, side):
-                # 両盤の位置確認は続ける。両側とも得点・式が読めない画像は保留する。
+            score_ok = self.score_ok(image, side) if formulas is None else self.score_ok(image, side, formulas)
+            if not score_ok:
                 if not self._allow_single_score or missing_score:
-                    return self._fail(split.STAGE_SCORE, side)
+                    return False if deferred is not None else self._fail(split.STAGE_SCORE, side)
                 missing_score = True
             if grid is None:
-                if not self._border_ok(crop, region, side):
+                positioned = [] if formulas is not None and deferred is None else None
+                matched = (self._border_ok(crop, region, side) if positioned is None
+                           else self._border_ok(crop, region, side, positioned))
+                if matched:
+                    continue
+                if positioned != [True]:
+                    if deferred is not None:
+                        self.failure = deferred
                     return False
+                deferred = self.failure
                 continue
-            expected = np.array([GRID_MARGIN, GRID_MARGIN,
-                                 region.width+GRID_MARGIN, region.height+GRID_MARGIN])
-            detected = np.array([*grid.top_left, *grid.bottom_right])
-            error = np.max(np.abs(expected-detected))
-            reasons.side_detail('grid_position', passed=bool(error <= GRID_POSITION_TOLERANCE),
-                                error_px=float(error), tolerance_px=GRID_POSITION_TOLERANCE)
-            if error > GRID_POSITION_TOLERANCE:
-                return self._fail(split.STAGE_GRID_POSITION, side)
+            if not self._grid_position_ok(grid, region):
+                return False if deferred is not None else self._fail(split.STAGE_GRID_POSITION, side)
+        if deferred is not None:
+            if missing_score or not formulas:
+                return False
+            reasons.detail('border_formula_edge', passed=True, side=deferred.side)
+            self.failure = None
         return True
 
 
+    @staticmethod
+    def _grid_position_ok(grid: Any, region: Any) -> bool:
+        expected = np.array([GRID_MARGIN, GRID_MARGIN, region.width+GRID_MARGIN, region.height+GRID_MARGIN])
+        detected = np.array([*grid.top_left, *grid.bottom_right])
+        error = np.max(np.abs(expected-detected))
+        reasons.side_detail('grid_position', passed=bool(error <= GRID_POSITION_TOLERANCE),
+                            error_px=float(error), tolerance_px=GRID_POSITION_TOLERANCE)
+        return not error > GRID_POSITION_TOLERANCE
+
+
 def frame_border_matches(crop: np.ndarray, width: int, height: int, exempt_top: bool = False,
-                         failed_edges_out: list[int] | None = None) -> bool:
+                         failed_edges_out: list[int] | None = None,
+                         single_in_range_out: list[bool] | None = None) -> bool:
     """内部grid線が隠れる局面は、既存Hough分離器で外枠4辺を照合する (exempt_top 時は上辺を除く3辺)。
 
     failed_edges_out を渡したときだけ、不合格なら被覆の足りない辺の数を 1 件追加する (判定は変えない)。
@@ -224,14 +257,14 @@ def frame_border_matches(crop: np.ndarray, width: int, height: int, exempt_top: 
         minLineLength=HOUGH_MIN_LINE_LENGTH, maxLineGap=HOUGH_MAX_LINE_GAP)
     if segments is None:
         reasons.border_details([], [], width, height, exempt_top)
-        _note_failed_edges(failed_edges_out, [], [], width, height, exempt_top)
+        _note_failed_edges(failed_edges_out, [], [], width, height, exempt_top, single_in_range_out)
         return False
     horizontal, vertical = _segments_to_lines(segments)
     reasons.border_details(horizontal, vertical, width, height, exempt_top)
     matched = (border_pair(horizontal, 1, width, height, exempt_first=exempt_top)
                and border_pair(vertical, 0, height, width))
     if not matched:
-        _note_failed_edges(failed_edges_out, horizontal, vertical, width, height, exempt_top)
+        _note_failed_edges(failed_edges_out, horizontal, vertical, width, height, exempt_top, single_in_range_out)
     return matched
 
 
@@ -244,9 +277,18 @@ def failed_edge_count(lines: list[tuple], axis: int, span: int, distance: int,
 
 
 def _note_failed_edges(out: list[int] | None, horizontal: list[tuple], vertical: list[tuple],
-                       width: int, height: int, exempt_top: bool) -> None:
+                       width: int, height: int, exempt_top: bool,
+                       single_in_range_out: list[bool] | None = None) -> None:
     """out があるときだけ、失敗した辺の合計 (上下 + 左右) を追加する。None なら計算もしない。"""
-    if out is not None:
+    if single_in_range_out is not None:
+        targets = ((horizontal, 1, width, GRID_MARGIN), (horizontal, 1, width, GRID_MARGIN+height),
+                   (vertical, 0, height, GRID_MARGIN), (vertical, 0, height, GRID_MARGIN+width))
+        coverages = [border_coverage(*target) for target in targets[int(exempt_top):]]
+        failed = [coverage for coverage in coverages if not coverage >= BORDER_COVERAGE]
+        single_in_range_out.append(len(failed) == 1 and failed[0] > 0.0)
+        if out is not None:
+            out.append(len(failed))
+    elif out is not None:
         out.append(failed_edge_count(horizontal, 1, width, height, exempt_first=exempt_top)
                    + failed_edge_count(vertical, 0, height, width))
 
@@ -284,12 +326,13 @@ class _SynchronousScreen:
         self.fail_streak = self.generation = 0
         self.fast_retry = entry.enabled()
 
-    def update(self, image: Any, size: Any, captured: float, ready: bool) -> tuple[bool, int]:
-        if not ready:
+    def update(self, image: Any, size: Any, captured: float, ready: bool,
+               recheck: bool = False) -> tuple[bool, int]:
+        if not ready or recheck:
             self.generation += 1
             self.verified, self.fail_streak = False, 0
             self.last_verify = float('-inf')
-        elif captured-self.last_verify >= entry.verification_period(self.verified, VERIFY_PERIOD_SEC, self.fast_retry):
+        if ready and captured-self.last_verify >= entry.verification_period(self.verified, VERIFY_PERIOD_SEC, self.fast_retry):
             self.passed = self.check_current(image, captured, size)
             self.verified, self.fail_streak = self.judge(self.passed, self.verified, self.fail_streak)
             self.last_verify = captured
@@ -325,26 +368,24 @@ class DirectShowSource(FrameSource):
         self.on_format_change: Callable[[], None] | None = None
         self.on_match_end_hold: Callable[[Any, float], None] | None = None
         self._match_end_hold_verifier: PuyoScreenVerifier | None = None
-        self._scene_alignment = None
         self._scene_unconfirmed = False
         self._rebase_scene_after_loss = os.getenv(LIVE_REBASE_SCENE_AFTER_LOSS_ENV, '0') == '1'
         self._scene_loss_at: float | None = None
-        use_next = os.getenv('PUYO_LIVE_SCENE_ALIGNMENT', '0') == '1'
-        use_edge = os.getenv('PUYO_LIVE_BOARD_EDGE_ALIGNMENT', '0') == '1'
+        self._use_scene_absolute = os.getenv(LIVE_SCENE_ABSOLUTE_ENV, '0') == '1'
+        self._absolute_verifier: Any = None
+        self._absolute_raw: np.ndarray | None = None
         self._wait_scene_ocr = os.getenv('PUYO_MATCH_SCORE_ALIGNMENT', '0') == '1'
-        if use_next or use_edge:
-            from .live_scene_tracking import SceneTracking
-            self._scene_alignment = SceneTracking(use_next, use_edge)
+        self._scene_alignment = self._new_scene_tracking()
         self._source_size: tuple[int, int] | None = None
         self._correct_color = False  # 開いた機器のサブタイプ確定後に __iter__ が決める
         from .live_color_buffer import configured_corrector
         self._color_corrector = configured_corrector()
         self.input_diagnostics: dict[str, Any] = {}
         self._result_animation_enabled = result_animation_enabled()
-        from .live_chain_regen import enabled as chain_regen_enabled
+        from .live_chain_regen import border_enabled, enabled as chain_regen_enabled
         self._chain_regen_enabled = chain_regen_enabled()
         self.chain_regen_sample: tuple[Any, float] | None = None
-        self._split_diagnostics = split.enabled() or self._result_animation_enabled
+        self._split_diagnostics = split.enabled() or self._result_animation_enabled or border_enabled()
         from .live_degrade import EventPriority
         self.event_priority = EventPriority()
         self._buffered_capture = self.event_priority.enabled or c_enabled('live_capture_thread')
@@ -415,16 +456,21 @@ class DirectShowSource(FrameSource):
             captured = capture.last_captured_at if ok else captured
             self.dropped = capture.dropped
         normalized = timing.measure('normalize', self._normalize, image) if ok else None
+        if self._use_scene_absolute:
+            self._absolute_raw = normalized if self._correct_color else None
         if normalized is not None and self._correct_color:
-            from .live_color_roi import correct_input
-            correct = correct_input if c_enabled('live_color_roi') else (self._color_corrector or correct_601_as_709)
-            normalized = timing.measure('color_correction', correct, normalized)
+            normalized = self._correct_frame(normalized)
         if normalized is not None:
             self._check_feedback(image, captured, normalized if self._correct_color else None)
         else:
             self._close_feedback()
         size = (image.shape[1], image.shape[0]) if normalized is not None else None
         return captured, normalized, size
+
+    def _correct_frame(self, image: np.ndarray) -> Any:
+        from .live_color_roi import correct_input
+        correct = correct_input if c_enabled('live_color_roi') else (self._color_corrector or correct_601_as_709)
+        return timing.measure('color_correction', correct, image)
 
     def _check_feedback(self, image: Any, captured: float, corrected: Any = None) -> None:
         """検査は別スレッドへ渡し、読み取りでは最新の一枚を置くだけ。"""
@@ -508,12 +554,61 @@ class DirectShowSource(FrameSource):
         self._scene_unconfirmed = False
         if tracking is None:
             return image, (True, True), False
+        if getattr(self, '_use_scene_absolute', False) and tracking.next is None and tracking.edge is None:
+            return image, (True, True), False
         if not ready:
             tracking.reset_near_confirmation()
             return image, (True, True), False
         aligned = tracking.normalize(image, captured)
         self._scene_unconfirmed = aligned is None
         return image if aligned is None else aligned, tracking.visible, tracking.native_screen_fallback
+
+    def _new_scene_tracking(self) -> Any:
+        use_next = os.getenv('PUYO_LIVE_SCENE_ALIGNMENT', '0') == '1'
+        use_edge = os.getenv('PUYO_LIVE_BOARD_EDGE_ALIGNMENT', '0') == '1'
+        if use_next or use_edge or self._use_scene_absolute:
+            from .live_scene_tracking import SceneTracking
+            return SceneTracking(use_next, use_edge, self._use_scene_absolute)
+        return None
+
+    def _absolute_image(self, image: Any, captured: float, size: Any, ready: bool,
+                        verified: bool) -> tuple[Any, Any, bool]:
+        tracking = self._scene_alignment
+        absolute = tracking.absolute if tracking is not None else None
+        if absolute is None:
+            return image, None, False
+        if tracking.reference and not absolute.settled:
+            absolute.settled = True
+        if absolute.settled and absolute.confirmed_at is None and absolute.preview is None:
+            self._absolute_raw = None
+            return image, None, False
+        raw = self._absolute_raw if self._absolute_raw is not None else image
+        corrected_input = raw is not image
+        checked_image = None
+
+        def verify(corrected: Any) -> bool:
+            nonlocal checked_image
+            checked_image = self._correct_frame(corrected) if corrected_input else corrected
+            if self._absolute_verifier is None:
+                self._absolute_verifier = self.verifier or PuyoScreenVerifier(
+                    relaxed=self.config.relaxed_verify, check_feedback=False)
+            return check_screen('scene_absolute', verify_screen, self._absolute_verifier,
+                                checked_image, captured, size, 0)
+
+        was_preview = absolute.preview is not None
+        aligned, accepted = absolute.observe(raw, captured, ready, verified, verify,
+                                             before_reference=not tracking.reference)
+        if absolute.settled:
+            self._absolute_verifier = None
+        if aligned is raw:
+            aligned = image
+        elif accepted:
+            aligned = checked_image
+        elif corrected_input:
+            aligned = self._correct_frame(aligned)
+        # 候補を捨てた時は、補正画像の検証結果で元の画像を公開しない。
+        recheck = was_preview and absolute.preview is None and not accepted
+        return aligned, checked_image if absolute.preview is not None else None, recheck
 
     def _publication_sides(self, visible: tuple[bool, bool], partial: bool, fallback: bool,
                            verified: bool, screen: Any, image: Any, captured: float,
@@ -527,6 +622,21 @@ class DirectShowSource(FrameSource):
             return True, (True, True)
         return partial, visible
 
+    def _screen_check_image(self, corners: Callable | None, aligned: Any, original: Any,
+                            visible: tuple[bool, bool], formula_edge: bool) -> Any:
+        image = corners(aligned, original) if corners else aligned
+        if formula_edge and image is not None and (self._scene_unconfirmed or not all(visible)):
+            return UnconfirmedBorderPosition(image)
+        return image
+
+    def _start_screen_verifier(self) -> tuple[Any, bool]:
+        verifier = wrap_verifier(self.verifier or PuyoScreenVerifier(
+            relaxed=self.config.relaxed_verify, check_feedback=False))
+        base = getattr(verifier, 'base', verifier)
+        self.entry_score_alignment = getattr(base, '_entry_alignment', None)
+        self.screen_verifier = verifier
+        return verifier, getattr(base, '_formula_edge', False)
+
     def _frames(self, heartbeat: Any = None) -> Iterator[CapturedFrame]:
         capture = self._capture()
         origin = self.clock()
@@ -536,10 +646,7 @@ class DirectShowSource(FrameSource):
         continuity = FrameContinuity(VERIFY_PERIOD_SEC)
         async_screen = None
         try:
-            verifier = wrap_verifier(self.verifier or PuyoScreenVerifier(
-                relaxed=self.config.relaxed_verify, check_feedback=False))
-            self.entry_score_alignment = getattr(getattr(verifier, 'base', verifier), '_entry_alignment', None)
-            self.screen_verifier = verifier
+            verifier, formula_edge = self._start_screen_verifier()
             with_scene_corners = getattr(verifier, 'with_scene_corners', None)
             async_screen = self._screen_state(verifier)
             screen = async_screen or _SynchronousScreen(verifier, self._judge)
@@ -549,15 +656,19 @@ class DirectShowSource(FrameSource):
                     heartbeat.beat()
                 captured, normalized, size = self._read(capture)
                 transport_ready, capture = self._transport(capture, origin, captured, normalized, size, continuity)
+                normalized, preview, recheck = (self._absolute_image(normalized, captured, size, transport_ready, verified)
+                                                if self._use_scene_absolute else (normalized, None, False))
                 original = normalized
                 normalized, visible, fallback = self._align_input(normalized, captured, transport_ready)
-                check_image = with_scene_corners(normalized, original) if with_scene_corners else normalized
+                check_image = (self._screen_check_image(with_scene_corners, normalized, original, visible, formula_edge)
+                               if preview is None else preview)
                 partial = transport_ready and sum(visible) == 1
                 if not partial or fallback:
-                    verified, fail_streak = (self._async_check(screen, check_image, size, captured, transport_ready)
-                        if async_screen is not None else screen.update(check_image, size, captured, transport_ready))
+                    verified, fail_streak = self._check_scene_screen(
+                        screen, check_image, size, captured, transport_ready, async_screen is not None, recheck)
                 publish, visible = self._publication_sides(visible, partial, fallback, verified, screen,
                                                            check_image, captured, size)
+                self._scene_unconfirmed |= preview is not None
                 held = self._hold_input(publish, transport_ready, normalized, captured,
                                         continuity, fail_streak, async_screen or verifier)
                 if self._assist:
@@ -565,8 +676,7 @@ class DirectShowSource(FrameSource):
                     self._assist.observe(guard.reason, not held and transport_ready, time.monotonic(), guard.repeated_sec)
                 if held:
                     continue
-                if self._scene_alignment is not None and not self._wait_scene_ocr and not self._scene_alignment.reference:
-                    self._scene_alignment.establish(normalized)
+                self._establish_scene_reference(normalized)
                 elapsed = captured-origin
                 yield CapturedFrame(round(elapsed*RECOGNITION_HZ), elapsed,
                                     captured, self.clock(), normalized,
@@ -577,6 +687,19 @@ class DirectShowSource(FrameSource):
             self._release_capture(capture, async_screen)
             if self._buffered_capture:
                 self.dropped = capture.dropped
+
+    def _establish_scene_reference(self, image: Any) -> None:
+        tracking = self._scene_alignment
+        if tracking is not None and not self._wait_scene_ocr and not tracking.reference:
+            tracking.establish(image)
+
+    def _check_scene_screen(self, screen: Any, image: Any, size: Any, captured: float,
+                            ready: bool, asynchronous: bool, recheck: bool) -> tuple[bool, int]:
+        if asynchronous:
+            return self._async_check(screen, image, size, captured, ready, recheck)
+        if recheck:
+            return screen.update(image, size, captured, ready, recheck)
+        return screen.update(image, size, captured, ready)
 
     @staticmethod
     def _release_capture(capture: Any, async_screen: Any) -> None:
@@ -644,15 +767,16 @@ class DirectShowSource(FrameSource):
         if ready:
             if self._match_end_hold_verifier is None:
                 self._match_end_hold_verifier = PuyoScreenVerifier(
-                    relaxed=self.config.relaxed_verify, allow_entry_alignment=False)
+                    relaxed=self.config.relaxed_verify, allow_entry_alignment=False, allow_formula_edge=False)
             allowed = eligible(image, self._match_end_hold_verifier, feedback_present=self._feedback_present)
         self.on_match_end_hold(image if allowed else None, captured)
 
     def _async_check(self, state: Any, image: Any, size: Any,
-                     captured: float, ready: bool) -> tuple[bool, int]:
+                     captured: float, ready: bool, recheck: bool = False) -> tuple[bool, int]:
         """workerの実時間は対象画像の時刻付きで記録し、認識側の待ちと分離する。"""
         from dataclasses import asdict
-        result = timing.measure('screen_verify', state.update, image, size, captured, ready)
+        args = (image, size, captured, ready, recheck) if recheck else (image, size, captured, ready)
+        result = timing.measure('screen_verify', state.update, *args)
         if state.latest_result is not None:
             record = asdict(state.latest_result)
             if not self._split_diagnostics:

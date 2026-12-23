@@ -91,13 +91,16 @@ class AsyncScreenState:
         self.period_elapsed: Callable[[float, float, float], bool] = (
             lambda now, previous, period: now-previous >= period)
 
-    def update(self, image: Any, size: Any, captured: float, transport_ready: bool) -> tuple[bool, int]:
+    def update(self, image: Any, size: Any, captured: float, transport_ready: bool,
+               recheck: bool = False) -> tuple[bool, int]:
         changed = self.size is not None and self.size != size
-        if not transport_ready or changed:
+        if not transport_ready or changed or recheck:
             self.worker.invalidate()
             self.verified, self.fail_streak, self.feedback = False, 0, False
             self.failure = None
             self.last_verify = float('-inf')
+        if recheck and self.worker.future is not None:
+            self.worker.future.result()
         self.size = size
         self.latest_result = self.worker.poll()
         if self.latest_result is not None and transport_ready:
@@ -110,7 +113,7 @@ class AsyncScreenState:
         if transport_ready and not changed and self.period_elapsed(captured, self.last_verify, period):
             if self.worker.submit(image, captured, size):
                 self.last_verify = captured
-                if not self.verified and self.wait_initial:
+                if not self.verified and (self.wait_initial or recheck):
                     # 初回・保留中は認識未開始。同じ画像で確認を完了し、入口の欠落を防ぐ。
                     self.worker.future.result()
                     self.latest_result = self.worker.poll()
@@ -118,6 +121,8 @@ class AsyncScreenState:
                         self.latest_result.passed, self.verified, self.fail_streak)
                     self.feedback = self.latest_result.feedback
                     self.failure = self.latest_result.failure
+                    if recheck:
+                        self.application_delay_sec = 0.0
         return self.verified, self.fail_streak
 
     def check_current(self, image: Any, captured: float, size: Any) -> bool:

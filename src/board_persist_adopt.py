@@ -42,6 +42,9 @@ from typing import Any
 
 import numpy as np
 from src.board import Board, COLOR_RED, COLOR_PURPLE
+from src.production_config import (
+    BOARD_DROP_LANDING_PAIR_DEFAULT, BOARD_OJAMA_FALL_SETTLE_RT_DEFAULT, LANDING_EVIDENCE_COMMIT_DEFAULT,
+)
 
 ENV = 'PUYO_BOARD_PERSIST_ADOPT'
 ENV_OJAMA = 'PUYO_BOARD_PERSIST_OJAMA'
@@ -51,11 +54,15 @@ ENV_SETTLED_GRAY = 'PUYO_BOARD_PERSIST_SETTLED_GRAY'
 ENV_SETTLED_CELLS = 'PUYO_BOARD_PERSIST_SETTLED_CELLS'
 ENV_VISIBLE_EVIDENCE = 'PUYO_BOARD_PERSIST_VISIBLE_EVIDENCE'
 ENV_SUPPORTED_LANDING = 'PUYO_BOARD_PERSIST_SUPPORTED_LANDING'
+ENV_LANDING_EVIDENCE_COMMIT = 'PUYO_LANDING_EVIDENCE_COMMIT'
+ENV_DROP_LANDING_PAIR = 'PUYO_BOARD_DROP_LANDING_PAIR'
+ENV_OJAMA_FALL_SETTLE_RT = 'PUYO_BOARD_OJAMA_FALL_SETTLE_RT'
 ENV_PERSIST_SEC = 'PUYO_BOARD_PERSIST_ADOPT_SEC'     # 試し用の上書き (無ければ PERSIST_SEC)
 ENV_LONG_SEC = 'PUYO_BOARD_PERSIST_ADOPT_LONG_SEC'   # 試し用の上書き (無ければ LONG_SEC)
 FRAME_SEC = 1.0 / 30.0
 # 30Hzの隣のコマと1コマ欠けた場合の中点。キャプチャ時刻の小さな揺れを許す。
 OJAMA_MAX_INTERVAL_SEC = 1.5 * FRAME_SEC
+DROP_LANDING_MAX_INTERVAL_SEC = 5 * FRAME_SEC
 PERSIST_FRAMES = 8                       # 設置の反映は 8 コマ以内 (2026-07-25 user)
 CHAIN_CONFIRMED_FRAMES = 4               # 連鎖の推定結果と原画が一致した場合の再読数
 CONTACT_CONFIRMED_FRAMES = 7             # 落下扱いのまま残る着地の再読数
@@ -305,6 +312,38 @@ def settled_snapshots(holder: Any, signals: Any, published: Board | None, evalua
     return current, current.copy() if current is not None and current is not published else current
 
 
+def landing_entry_enabled() -> bool:
+    return os.environ.get(ENV_LANDING_EVIDENCE_COMMIT, str(int(LANDING_EVIDENCE_COMMIT_DEFAULT))) == '1'
+
+
+def landing_entry_evidence(internal: Board | None, published: Board | None, raw: Board | None,
+                           cnn: Board | None) -> np.ndarray | None:
+    """画面と公開盤にある、床に支えられた未確定の色を次のコマ用に控える。"""
+    if internal is None or published is None or raw is None or cnn is None or internal is published:
+        return None
+    seen = _grid(raw)
+    solid = (seen == _grid(cnn)) & (seen == _grid(published)) & (seen != UNKNOWN)
+    take = (_grid(internal) == EMPTY) & (seen >= COLOR_RED) & (seen <= COLOR_PURPLE) & _supported(solid, seen)
+    take[DEATH_ROW, DEATH_COL] = False
+    return np.where(take, seen, EMPTY) if take.any() else None
+
+
+def landing_entry_snapshot(published: Board | None, evidence: np.ndarray | None, raw: Board | None,
+                           cnn: Board | None) -> Board | None:
+    """連鎖入りのコマでも同じ色が読める升を、公開盤の空へ写す。"""
+    if published is None or evidence is None or raw is None or cnn is None:
+        return published
+    seen = _grid(raw)
+    supported = _supported((seen == _grid(cnn)) & (seen != UNKNOWN), seen)
+    take = (_grid(published) == EMPTY) & (seen == evidence) & supported
+    if not take.any():
+        return published
+    result = published.copy()
+    for row, col in np.argwhere(take):
+        result.set(int(row), int(col), int(seen[row, col]))
+    return result
+
+
 def carry_settled_colors(holder: Any, signals: Any, board: Board | None, state: str) -> Board | None:
     """確定盤で確認済みの色を、同じ読みが続くツモ落下中にも公開する。"""
     book = getattr(holder, ATTR, None)
@@ -463,6 +502,68 @@ def _settled_pair(touched: np.ndarray, supported: np.ndarray, raw: np.ndarray, c
     return len(cells) == LANDED_PAIR_CELLS and int(np.abs(cells[0] - cells[1]).sum()) == 1
 
 
+def _landing_signals_clear(signals: Any) -> bool:
+    return (signals.is_match_active and not (signals.effect_visible or signals.effect_gate_window_active
+            or signals.chain_event is not None or signals.chain_counter_visible or signals.slide_motion
+            or signals.own_score_delta))
+
+
+def drop_pair_has_settled(ctx: Any, signals: Any, holder: Any) -> bool:
+    """コマ落ちを挟む両方の読みに、同じ支えと着地した組があるか確認する。"""
+    if (os.environ.get(ENV_DROP_LANDING_PAIR, str(int(BOARD_DROP_LANDING_PAIR_DEFAULT))) != '1'
+            or os.environ.get(ENV_SETTLED_CELLS) != '1'
+            or ctx.state.name not in (ADOPT_STATE, 'TSUMO_FALL')):
+        return False
+    book = getattr(holder, ATTR, None)
+    if (book is None or ctx.confirmed_board is None or signals.raw_cnn_board is None
+            or not _landing_signals_clear(signals)):
+        return False
+    gap = signals.time_sec - book.get('ojama_time', NEVER)
+    if not OJAMA_MAX_INTERVAL_SEC < gap <= DROP_LANDING_MAX_INTERVAL_SEC + TIME_EPS:
+        return False
+    raw, cnn, confirmed = map(_grid, (signals.raw_cnn_board, signals.cnn_board, ctx.confirmed_board))
+    touched = raw != confirmed
+    if np.any(touched[:max(LIGHT_ROWS) + 1]) or not np.array_equal(raw[TOP_VISIBLE_ROW:], cnn[TOP_VISIBLE_ROW:]):
+        return False
+    seen = (raw == book['ojama_last']) & (book['ojama_counts'] > 0) & (raw != UNKNOWN)
+    if not _settled_pair(touched, _supported(seen, raw), raw, confirmed):
+        return False
+    from src.chain import ChainSimulator
+
+    return not ChainSimulator(exclude_hidden_row_from_pop=True).find_erasable_groups(signals.raw_cnn_board)
+
+
+def _ojama_landing_targets(ctx: Any, signals: Any, book: dict[str, Any], state_before: Any) -> np.ndarray | None:
+    """おじゃまの落下中に、確定済みの足場で止まった色ぷよの組だけを選ぶ。"""
+    if (os.environ.get(ENV_OJAMA_FALL_SETTLE_RT, str(int(BOARD_OJAMA_FALL_SETTLE_RT_DEFAULT))) != '1'
+            or os.environ.get(ENV_SETTLED_CELLS) != '1' or state_before.name not in (ADOPT_STATE, 'TSUMO_FALL', 'OJAMA_FALL')
+            or ctx.confirmed_board is None or signals.raw_cnn_board is None or not _landing_signals_clear(signals)):
+        return None
+    gap = signals.time_sec - book.get('ojama_time', NEVER)
+    if not OJAMA_MAX_INTERVAL_SEC < gap <= DROP_LANDING_MAX_INTERVAL_SEC + TIME_EPS:
+        return None
+    raw, cnn, conf = map(_grid, (signals.raw_cnn_board, signals.cnn_board, ctx.confirmed_board))
+    if not np.array_equal(raw[TOP_VISIBLE_ROW:], cnn[TOP_VISIBLE_ROW:]):
+        return None
+    pair = (conf == EMPTY) & (raw >= COLOR_RED) & (raw <= COLOR_PURPLE)
+    other = (raw != conf) & ~pair
+    # 見える上 2 段の組は、早く確定すると直後のおじゃまの列判定にも影響するため保留する。
+    if pair[:LIGHT_ROWS[-1]].any() or (other & (raw != OJAMA)).any():
+        return None
+    previous = book['ojama_last']
+    seen = (raw == previous) & (book['ojama_counts'] > 0) & (raw != UNKNOWN)
+    if not _settled_pair(pair, _supported(seen & ~other, raw), raw, conf):
+        return None
+    above = slice(np.flatnonzero(pair.any(axis=1))[-1] + 1)
+    if other[above].any() or not np.array_equal(raw[above], previous[above]):
+        return None
+    from src.chain import ChainSimulator
+
+    if ChainSimulator(exclude_hidden_row_from_pop=True).find_erasable_groups(signals.raw_cnn_board):
+        return None
+    return pair
+
+
 def _supported_landing(book: dict[str, Any], touched: np.ndarray, raw: np.ndarray, conf: np.ndarray) -> bool:
     """離れた升に残っていた空きが確かなら、床についた組の確認を妨げない。"""
     same = raw == book['ojama_last']
@@ -565,7 +666,8 @@ def _adopt_visible(ctx: Any, book: dict[str, Any], raw: Any, conf: np.ndarray, n
     return _adopt(ctx, book, take, observed, now)
 
 
-def step(ctx: Any, signals: Any, holder: Any = None, fall_settled: bool = False) -> int:
+def step(ctx: Any, signals: Any, holder: Any = None, fall_settled: bool = False,
+         state_before: Any = None) -> int:
     """状態機械の update の終わりで毎コマ呼ぶ。確定盤に取り込んだ升の数を返す。holder は数えを持つ物 (無ければ ctx)。"""
     holder = ctx if holder is None else holder
     board, cnn_board = ctx.confirmed_board, getattr(signals, 'cnn_board', None)
@@ -584,6 +686,9 @@ def step(ctx: Any, signals: Any, holder: Any = None, fall_settled: bool = False)
         setattr(holder, ATTR, book)
     else:
         _observe_cnn(book, cnn, now, bool(getattr(signals, 'slide_motion', False)))
+    ojama_take = None
+    if state_before is not None and ctx.state.name == 'OJAMA_FALL':
+        ojama_take = _ojama_landing_targets(ctx, signals, book, state_before)
     ojama = None
     use_ojama = os.environ.get(ENV_OJAMA) == '1'
     use_buried = os.environ.get(ENV_BURIED_COLOR) == '1'
@@ -596,7 +701,7 @@ def step(ctx: Any, signals: Any, holder: Any = None, fall_settled: bool = False)
     conf = _grid(board)
     _observe_conf(book, conf, now)
     if getattr(ctx.state, 'name', str(ctx.state)) != ADOPT_STATE:
-        return 0
+        return 0 if ojama_take is None else _adopt(ctx, book, ojama_take, original, now)
     if settle and fall_settled and raw is not None:
         return _adopt_visible(ctx, book, raw, conf, now)
     light = bool(getattr(signals, 'effect_gate_window_active', False))

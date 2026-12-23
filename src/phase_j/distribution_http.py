@@ -271,7 +271,7 @@ class DistributionHandler(LocalHTTPHandler):
 
     def live(self, path: str) -> None:
         if path == '/latest':
-            self.json(self.snapshot())
+            self.json(self._with_obs_source_notice(self.snapshot()))
             return
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -285,7 +285,7 @@ class DistributionHandler(LocalHTTPHandler):
                         continue
                     except (OSError, ValueError):
                         pass
-                snapshot = self.snapshot()
+                snapshot = self._with_obs_source_notice(self.snapshot())
                 self.wfile.write(('event: analysis\ndata: ' + json.dumps(snapshot) + '\n\n').encode())
                 self.wfile.flush()
                 time.sleep(RECONNECT_SECONDS)
@@ -306,12 +306,20 @@ class DistributionHandler(LocalHTTPHandler):
                 if line.startswith(b'data: ') and event == b'analysis':
                     data = self.runtime.with_stream_wins(json.loads(line[len(b'data: '):]))
                     self.runtime.accept_snapshot(data)
-                    if 'session_wins' in data:
-                        line = b'data: ' + json.dumps(data).encode() + b'\n'
+                    shown = self._with_obs_source_notice(data)
+                    if 'session_wins' in data or shown is not data:
+                        line = b'data: ' + json.dumps(shown).encode() + b'\n'
                 if not line.strip():
                     event = b''
                 self.wfile.write(line)
                 self.wfile.flush()
+
+    def _with_obs_source_notice(self, data: dict[str, Any]) -> dict[str, Any]:
+        diagnosis = getattr(self.runtime, 'obs_source_diagnosis', None)
+        findings = diagnosis.current() if diagnosis else ()
+        if not findings:
+            return data
+        return dict(data, display=dict(data.get('display', {}), obs_source_notice=findings[0].message))
 
     def snapshot(self) -> dict[str, Any]:
         runtime = self.runtime

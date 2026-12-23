@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.board import COLOR_RED
 from src.board_state_machine import BoardState
 from src.recognition_pipeline import PipelineResult, RecognitionPipeline
 from tests.test_recognition_pipeline import (
@@ -87,6 +88,40 @@ def _run(
 SEQ_ZERO_THEN_MOVE = [FINAL] * 3 + [ZERO] * 4 + [FIRST] * 5
 # 0 までは同じ。最初の設置 (14/25) の読取りが 2 コマ目 (添字 8) で確定する。
 CONFIRM_INDEX = 3 + 4 + 1
+
+
+@pytest.mark.parametrize('has_opening_pieces', (False, True))
+def test_scaled_start_can_confirm_both_moving_opening_scores(has_opening_pieces: bool) -> None:
+    pipe, end = _make_pipe([], zero_then_move=True, enable_match_end_pair=True)
+    end.lock_started_t = None
+    pipe._post_match_lockdown_active = True
+    pipe._lockdown_zero_seen = True
+    p1, p2 = _empty_board(), _empty_board()
+    if has_opening_pieces:
+        for board in (p1, p2):
+            board.set(3, 2, COLOR_RED)
+
+    pipe._observe_lockdown_score_start(False, 2, 1, opening_boards=(p1, p2))
+    assert not pipe._lockdown_score_start_confirmed
+    pipe._observe_lockdown_score_start(False, 3, 2, opening_boards=(p1, p2))
+    assert pipe._lockdown_score_start_confirmed is has_opening_pieces
+
+
+@pytest.mark.parametrize('consecutive', (False, True))
+def test_scaled_start_accepts_a_pair_seen_on_the_preceding_frame(consecutive: bool) -> None:
+    pipe, end = _make_pipe([], zero_then_move=True, enable_match_end_pair=True)
+    end.lock_started_t = None
+    pipe._post_match_lockdown_active = True
+    pipe._lockdown_zero_seen = True
+    board = _empty_board()
+    board.set(3, 2, COLOR_RED)
+    empty = _empty_board()
+
+    pipe._observe_lockdown_score_start(False, 2, 1, opening_boards=(board, board), frame_idx=30)
+    pipe._observe_lockdown_score_start(
+        False, 3, 2, opening_boards=(empty, board), frame_idx=31 if consecutive else 32,
+    )
+    assert pipe._lockdown_score_start_confirmed is consecutive
 
 
 def test_zero_then_move_starts_after_two_same_reads_even_during_end_lock() -> None:

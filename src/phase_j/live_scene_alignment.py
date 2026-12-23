@@ -108,11 +108,17 @@ def _kernel(side: int, scale: float) -> tuple[np.ndarray,np.ndarray]:
 KERNELS = tuple(tuple(_kernel(side,s) for s in SCALES) for side in SIDES)
 
 
-def _coarse(image: np.ndarray, side: int) -> np.ndarray | None:
+def _coarse_crop(image: np.ndarray, side: int) -> tuple[np.ndarray, np.ndarray]:
     xy=LANDMARKS[side][0]
     low=(np.floor((xy.min(axis=0)-SEARCH_RADIUS)/COARSE)*COARSE).astype(int)
     high=(xy.max(axis=0)+SEARCH_RADIUS).astype(int)
     crop=image[low[1]:high[1]:COARSE,low[0]:high[0]:COARSE].min(axis=2).astype(np.float32)
+    return crop,low
+
+
+def _coarse(image: np.ndarray, side: int) -> np.ndarray | None:
+    crop,low=_coarse_crop(image,side)
+    xy=LANDMARKS[side][0]
     best,fit=0.,None
     for scale,(weights,origin) in zip(SCALES,KERNELS[side]):
         _,value,_,pos=cv2.minMaxLoc(cv2.matchTemplate(crop,weights,cv2.TM_CCORR))
